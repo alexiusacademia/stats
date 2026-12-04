@@ -116,6 +116,10 @@ The special functions underneath are public too:
 - `betaI` (regularized incomplete beta)
 - `erf` and `erfc`
 
+![The normal density with Student's t for 1, 3 and 10 degrees of freedom: the fewer the degrees of freedom, the lower the peak and the heavier the tails](docs/distributions.png)
+
+![Binomial probabilities for 20 trials at 0.3 beside Poisson probabilities for a rate of 6: the binomial is narrower around 6](docs/counts.png)
+
 ## Regression
 
 `linearFit(x:y:)` fits a straight line. It returns a `LinearFit` with:
@@ -133,6 +137,8 @@ let fit = stats.linearFit(x: [1.0, 2.0, 3.0, 4.0, 5.0], y: [2.0, 4.0, 5.0, 4.0, 
 print("y = {fit.intercept} + {fit.slope} x")   // y = 2.2 + 0.6 x
 let band = fit.predictionInterval(6.0, confidence: 0.9)
 ```
+
+![Concrete strength falling with the water–cement ratio: fifteen tests, the fitted line, the narrow 95% band for the line and the wider 95% band for a new test](docs/regression.png)
 
 `regression(x:y:)` fits several variables at once. Each row of `x` is one
 observation. It solves by Householder QR, so nearly collinear data keeps
@@ -182,6 +188,8 @@ print(r.pValue)      // 0.03038644285267626
 print(r.rejects())   // true
 ```
 
+![A sample of 25 yield strengths as a step curve beside the fitted normal curve, with the largest gap between them, D = 0.185, marked in red; p = 0.318](docs/ks.png)
+
 ## Frequency analysis
 
 **Fitting a distribution:** each `fit…` function takes a list of values
@@ -221,6 +229,8 @@ for p in stats.plottingPositions([320.0, 410.0, 280.0, 515.0]) {
 // 280.0: 1.25 years
 ```
 
+![Thirty yearly peaks at their Gringorten plotting positions on a log return period axis, with Gumbel, GEV and log-Pearson III curves that agree up to 10 years and spread apart beyond](docs/frequency.png)
+
 ## Bulletin 17B
 
 `bulletin17B(peaks)` runs the procedure of US Bulletin 17B, "Guidelines
@@ -258,6 +268,8 @@ let ci = f.confidenceLimits(period: 100.0)
 print("{ci.low} to {ci.high}")                // 20013.904421449955 to 39178.81841381302
 ```
 
+![A Bulletin 17B frequency curve on log axes with its 5% and 95% confidence limits, the peaks at Weibull plotting positions, and one dry year below the low outlier threshold marked in red](docs/bulletin17b.png)
+
 The outlier test's K values come from the usual formula for Table 4, which
 is within 0.001 of the table for records of 10 to 149 years. The tests
 check every step against a separate Python version built on SciPy, but
@@ -274,6 +286,17 @@ tessel run tests
 
 This checks every function against reference values and every example
 above.
+
+## Pictures
+
+```sh
+tessel run examples
+```
+
+This draws the pictures in this README into `docs/`, using the
+[chart](https://tessel-packages.syncster.dev/chart/) library. The examples
+are a program of their own, with chart listed in `examples/tessel.toml`,
+so the stats library itself doesn't depend on chart.
 
 ## License
 

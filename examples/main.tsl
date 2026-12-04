@@ -1,0 +1,211 @@
+// stats's examples: the README's pictures, drawn with the chart library.
+// `tessel run examples` from the library's folder saves them in docs/:
+//   distributions.png  the t distribution closing in on the normal
+//   counts.png         binomial and Poisson probabilities
+//   regression.png     a fitted line with its confidence and prediction bands
+//   ks.png             a sample's step curve against a fitted normal, and
+//                      the Kolmogorov–Smirnov distance between them
+//   frequency.png      yearly peaks on a return period axis, with Gumbel,
+//                      GEV and log-Pearson III fits
+//   bulletin17b.png    a Bulletin 17B curve with its 90% confidence limits
+//                      and a low outlier
+//
+// Author: Alexius Academia
+// Date: 2026-12-04
+
+import ".."
+import chart
+
+// `count` values from `low` to `high`, evenly spaced on a log axis.
+fn logSpaced(_ low: Float, _ high: Float, count: Int) -> [Float] {
+    let a = log10(low)
+    let b = log10(high)
+    var xs: [Float] = []
+    for i in 0..count {
+        xs.append(pow(10.0, a + (b - a) * Float(i) / Float(count - 1)))
+    }
+    xs
+}
+
+// The return periods drawn on the frequency charts: from just over a year
+// to 500 years.
+fn periods() -> [Float] {
+    logSpaced(1.01, 500.0, count: 120)
+}
+
+fn distributions() {
+    var c = chart.Chart(title: "Student's t closes in on the normal", xLabel: "x", yLabel: "Density", yMin: 0.0)
+    let z = stats.Normal()
+    c.function(from: -5.0, to: 5.0, name: "normal", width: 2.5) { x in z.pdf(x) }
+    for df in [1.0, 3.0, 10.0] {
+        let t = stats.StudentT(df: df)
+        c.function(from: -5.0, to: 5.0, name: "t, {Int(df)} df", dash: [6.0, 3.0]) { x in t.pdf(x) }
+    }
+    print(c.savePNG("docs/distributions.png", width: 680, height: 400))
+}
+
+fn counts() {
+    // The number of rainy days in 20, at 30% a day, and a Poisson count
+    // with the same mean.
+    let b = stats.Binomial(trials: 20, p: 0.3)
+    let p = stats.Poisson(rate: 6.0)
+    var labels: [String] = []
+    var binomial: [Float] = []
+    var poisson: [Float] = []
+    for k in 0..16 {
+        labels.append("{k}")
+        binomial.append(b.probability(k))
+        poisson.append(p.probability(k))
+    }
+    var c = chart.Chart(title: "Counts with a mean of 6", xLabel: "Count", yLabel: "Probability")
+    c.bars(labels, binomial, name: "binomial, 20 trials at 0.3")
+    c.bars(labels, poisson, name: "Poisson, rate 6")
+    print(c.savePNG("docs/counts.png", width: 680, height: 400))
+}
+
+fn regression() {
+    // Concrete strength (MPa) against the water–cement ratio.
+    let ratio = [0.35, 0.38, 0.40, 0.42, 0.45, 0.47, 0.50, 0.52, 0.55, 0.58, 0.60, 0.63, 0.65, 0.68, 0.70]
+    let strength = [52.1, 47.6, 49.3, 44.0, 42.8, 39.5, 40.2, 35.1, 34.6, 33.9, 29.8, 30.5, 26.7, 27.4, 23.9]
+    let fit = stats.linearFit(x: ratio, y: strength)
+    var xs: [Float] = []
+    var line: [Float] = []
+    var meanLow: [Float] = []
+    var meanHigh: [Float] = []
+    var newLow: [Float] = []
+    var newHigh: [Float] = []
+    for i in 0..61 {
+        let x = 0.33 + 0.39 * Float(i) / 60.0
+        xs.append(x)
+        line.append(fit.predict(x))
+        let m = fit.meanInterval(x)
+        meanLow.append(m.low)
+        meanHigh.append(m.high)
+        let p = fit.predictionInterval(x)
+        newLow.append(p.low)
+        newHigh.append(p.high)
+    }
+    let colors = chart.palette()
+    var c = chart.Chart(title: "Strength = {fit.intercept.formatted(decimals: 1)} − {abs(fit.slope).formatted(decimals: 1)} × ratio,  R² = {fit.rSquared.formatted(decimals: 3)}",
+        xLabel: "Water–cement ratio", yLabel: "Strength (MPa)")
+    c.scatter(ratio, strength, name: "tests", color: colors[0])
+    c.line(xs, line, name: "fitted line", color: colors[1])
+    c.line(xs, meanLow, name: "95% for the line", color: colors[1], width: 1.5, dash: [6.0, 3.0])
+    c.line(xs, meanHigh, color: colors[1], width: 1.5, dash: [6.0, 3.0])
+    c.line(xs, newLow, name: "95% for a new test", color: colors[2], width: 1.5, dash: [2.0, 3.0])
+    c.line(xs, newHigh, color: colors[2], width: 1.5, dash: [2.0, 3.0])
+    print(c.savePNG("docs/regression.png", width: 680, height: 400))
+}
+
+fn ks() {
+    // Steel yield strengths (MPa).
+    let xs = [262.0, 271.0, 255.0, 280.0, 268.0, 274.0, 259.0, 266.0, 296.0, 263.0, 261.0, 277.0, 258.0, 288.0,
+        262.0, 264.0, 260.0, 283.0, 261.0, 263.0, 275.0, 257.0, 279.0, 260.0, 265.0]
+    let normal = stats.fitNormal(xs)
+    let r = stats.ksTest(xs, normal)
+    let sorted = xs.sorted { a, b in a < b }
+    let n = Float(sorted.count)
+    // The sample's step curve, and where it is farthest from the normal.
+    var stepX: [Float] = [sorted[0] - 6.0]
+    var stepY: [Float] = [0.0]
+    var gapX = 0.0
+    var gapFrom = 0.0
+    var gapTo = 0.0
+    for i in 0..sorted.count {
+        let x = sorted[i]
+        let below = Float(i) / n
+        let above = Float(i + 1) / n
+        stepX.append(x)
+        stepY.append(below)
+        stepX.append(x)
+        stepY.append(above)
+        let f = normal.cdf(x)
+        for edge in [below, above] {
+            if abs(edge - f) > abs(gapTo - gapFrom) {
+                gapX = x
+                gapFrom = f
+                gapTo = edge
+            }
+        }
+    }
+    stepX.append(sorted[sorted.count - 1] + 6.0)
+    stepY.append(1.0)
+    var c = chart.Chart(title: "Kolmogorov–Smirnov: D = {r.statistic.formatted(decimals: 3)}, p = {r.pValue.formatted(decimals: 3)}",
+        xLabel: "Yield strength (MPa)", yLabel: "Share at or below", yMin: 0.0, yMax: 1.0, legend: .topLeading)
+    c.line(stepX, stepY, name: "sample")
+    c.function(from: stepX[0], to: stepX[stepX.count - 1], name: "fitted normal") { x in normal.cdf(x) }
+    c.line([gapX, gapX], [gapFrom, gapTo], name: "largest gap, D", color: .red, width: 3.0)
+    print(c.savePNG("docs/ks.png", width: 680, height: 400))
+}
+
+// Thirty years of yearly peak discharges (m³/s).
+let peaks = [412.0, 655.0, 380.0, 520.0, 298.0, 760.0, 445.0, 590.0, 350.0, 1120.0,
+    480.0, 395.0, 615.0, 330.0, 540.0, 870.0, 425.0, 505.0, 365.0, 690.0,
+    455.0, 310.0, 575.0, 940.0, 400.0, 470.0, 625.0, 385.0, 530.0, 720.0]
+
+fn frequency() {
+    let ts = periods()
+    var c = chart.Chart(title: "Fitting thirty yearly peaks", xLabel: "Return period (years)", yLabel: "Peak discharge (m³/s)",
+        xScale: .log, legend: .topLeading)
+    let fits: [(String, stats.Distribution)] = [
+        ("Gumbel", stats.fitGumbel(peaks)),
+        ("GEV (L-moments)", stats.fitGEV(peaks)),
+        ("log-Pearson III", stats.fitLogPearsonIII(peaks)),
+    ]
+    let colors = chart.palette()
+    for i in 0..fits.count {
+        let (name, d) = fits[i]
+        c.line(ts, ts.map { t in stats.returnLevel(d, period: t) }, name: name, color: colors[i + 1])
+    }
+    let points = stats.plottingPositions(peaks, method: .gringorten)
+    c.scatter(points.map { p in p.returnPeriod }, points.map { p in p.value }, name: "peaks (Gringorten)", color: colors[0], size: 4.0)
+    print(c.savePNG("docs/frequency.png", width: 680, height: 420))
+}
+
+fn bulletin() {
+    // The same record, with one dry year: 95 m³/s is a low outlier.
+    var record = peaks
+    record[4] = 95.0
+    let f = stats.bulletin17B(record, generalizedSkew: -0.1)
+    let ts = periods()
+    var low: [Float] = []
+    var high: [Float] = []
+    for t in ts {
+        let ci = f.confidenceLimits(period: t)
+        low.append(ci.low)
+        high.append(ci.high)
+    }
+    let colors = chart.palette()
+    var c = chart.Chart(title: "Bulletin 17B, weighted skew {f.weightedSkew.formatted(decimals: 2)}: 100-year flood {Int(round(f.flow(period: 100.0)))} m³/s",
+        xLabel: "Return period (years)", yLabel: "Peak discharge (m³/s)", xScale: .log, yScale: .log, legend: .topLeading)
+    c.line(ts, ts.map { t in f.flow(period: t) }, name: "frequency curve", color: colors[1])
+    c.line(ts, high, name: "5% and 95% limits", color: colors[1], width: 1.5, dash: [6.0, 3.0])
+    c.line(ts, low, color: colors[1], width: 1.5, dash: [6.0, 3.0])
+    let points = stats.plottingPositions(record)
+    var keptX: [Float] = []
+    var keptY: [Float] = []
+    var outX: [Float] = []
+    var outY: [Float] = []
+    for p in points {
+        if f.lowOutliers.contains(p.value) {
+            outX.append(p.returnPeriod)
+            outY.append(p.value)
+        } else {
+            keptX.append(p.returnPeriod)
+            keptY.append(p.value)
+        }
+    }
+    c.scatter(keptX, keptY, name: "peaks (Weibull)", color: colors[0], size: 4.0)
+    c.scatter(outX, outY, name: "low outlier", color: .red, size: 5.0)
+    c.horizontalLine(f.lowThreshold, label: "low outlier threshold", color: .gray)
+    print(c.savePNG("docs/bulletin17b.png", width: 680, height: 420))
+}
+
+fn main() {
+    distributions()
+    counts()
+    regression()
+    ks()
+    frequency()
+    bulletin()
+}

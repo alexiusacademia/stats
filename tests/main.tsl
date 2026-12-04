@@ -1,0 +1,263 @@
+// stats' tests: every function against answers worked out independently
+// (SciPy and NumPy, or 40-digit mpmath where SciPy itself is off in the
+// last digits), and the examples in the documentation. `tessel run tests`
+// prints a line per check and exits with 1 if any failed.
+//
+// Author: Alexius Academia
+// Date: 2026-12-04
+
+import ".."
+
+// Checks that `got` is within `within` of `expected`, relative to its size
+// when that is above 1: 1 if it isn't.
+fn near(_ name: String, _ got: Float, _ expected: Float, within: Float = 1e-12) -> Int {
+    let tolerance = within * max(1.0, abs(expected))
+    if abs(got - expected) <= tolerance || (got == expected) {
+        print("ok    {name}: {got}")
+        return 0
+    }
+    print("FAIL  {name}: {got}, expected {expected}")
+    1
+}
+
+// Checks that `got` is true: 1 if it isn't.
+fn holds(_ name: String, _ got: Bool) -> Int {
+    if got {
+        print("ok    {name}")
+        return 0
+    }
+    print("FAIL  {name}")
+    1
+}
+
+fn special() -> Int {
+    var failed = 0
+    failed += near("logGamma(0.5) is ln √π", stats.logGamma(0.5), 0.5723649429247001)
+    failed += near("logGamma(100)", stats.logGamma(100.0), 359.1342053695754)
+    failed += near("gamma(5) is 4!", stats.gamma(5.0), 24.0)
+    failed += near("gamma(-1.5)", stats.gamma(-1.5), 2.363271801207355)
+    failed += near("gamma(0.5) is √π", stats.gamma(0.5), sqrt(pi))
+    failed += holds("gamma(0) has no value", stats.gamma(0.0).isNaN)
+    failed += near("erf(1)", stats.erf(1.0), 0.8427007929497149)
+    failed += near("erf(-0.5)", stats.erf(-0.5), -0.5204998778130465)
+    failed += near("erfc(5), tiny", stats.erfc(5.0) / 1.537459794428035e-12, 1.0, within: 1e-12)
+    failed += near("gammaP(2, 2) is 1 - 3/e²", stats.gammaP(2.0, 2.0), 1.0 - 3.0 * exp(-2.0))
+    failed += near("gammaQ(2, 2)", stats.gammaQ(2.0, 2.0), 3.0 * exp(-2.0))
+    failed += near("betaI(0.5, 2, 3)", stats.betaI(0.5, 2.0, 3.0), 0.6875)
+    failed += near("betaI(0.2, 0.5, 0.5) is (2/π) asin √0.2", stats.betaI(0.2, 0.5, 0.5), 2.0 / pi * asin(sqrt(0.2)))
+    failed
+}
+
+fn distributions() -> Int {
+    var failed = 0
+    let z = stats.Normal()
+    failed += near("normal cdf(1.96)", z.cdf(1.96), 0.9750021048517795)
+    failed += near("normal quantile(0.975)", z.quantile(0.975), 1.959963984540054)
+    failed += near("normal quantile(0.025)", z.quantile(0.025), -1.959963984540054)
+    failed += near("normal quantile(1e-10)", z.quantile(1e-10), -6.361340902404056)
+    failed += near("normal quantile(0.5)", z.quantile(0.5), 0.0)
+    failed += near("normal survival(8), tiny", z.survival(8.0) / 6.22096057427174e-16, 1.0, within: 1e-12)
+    failed += near("normal pdf(0)", z.pdf(0.0), 1.0 / sqrt(2.0 * pi))
+    failed += near("the IQ example", stats.Normal(mean: 100.0, sd: 15.0).cdf(130.0), 0.9772498680518208)
+    let ln = stats.LogNormal(mu: 1.0, sigma: 0.5)
+    failed += near("log-normal quantile(0.9)", ln.quantile(0.9), 5.159170355622591)
+    failed += near("log-normal mean", ln.mean, exp(1.125))
+    failed += near("log-normal cdf back", ln.cdf(ln.quantile(0.3)), 0.3)
+
+    failed += near("t(10) quantile(0.975)", stats.StudentT(df: 10.0).quantile(0.975), 2.2281388519862747, within: 1e-14)
+    failed += near("t(1) quantile(0.975) is tan(0.475π)", stats.StudentT(df: 1.0).quantile(0.975), 12.706204736174705, within: 1e-14)
+    failed += near("t(5) cdf(2)", stats.StudentT(df: 5.0).cdf(2.0), 0.9490302605850709)
+    failed += near("t(30) quantile(0.95)", stats.StudentT(df: 30.0).quantile(0.95), 1.6972608865939578, within: 1e-13)
+    failed += near("t(3) variance", stats.StudentT(df: 3.0).variance, 3.0)
+
+    failed += near("chi²(1) quantile(0.95)", stats.ChiSquared(df: 1.0).quantile(0.95), 3.8414588206941205, within: 1e-14)
+    failed += near("chi²(10) quantile(0.95)", stats.ChiSquared(df: 10.0).quantile(0.95), 18.307038053275146, within: 1e-14)
+    failed += near("chi²(3) quantile(0.001)", stats.ChiSquared(df: 3.0).quantile(0.001), 0.024297585815692732, within: 1e-13)
+    failed += near("F(3, 10) quantile(0.95)", stats.FisherF(df1: 3.0, df2: 10.0).quantile(0.95), 3.7082648190468435, within: 1e-13)
+    failed += near("F(3, 10) survival(5)", stats.FisherF(df1: 3.0, df2: 10.0).survival(5.0), 0.022613922751096284)
+    failed += near("beta(2, 3) quantile(0.3)", stats.Beta(a: 2.0, b: 3.0).quantile(0.3), 0.27238394207510536, within: 1e-14)
+    failed += near("gamma(2.5, 3) quantile(0.999999)", stats.Gamma(shape: 2.5, scale: 3.0).quantile(0.999999), 53.83228031941563, within: 1e-14)
+    failed += near("gamma cdf", stats.Gamma(shape: 2.0).cdf(2.0), 0.5939941502901619)
+    failed += near("exponential cdf of a tiny x", stats.Exponential(rate: 2.0).cdf(1e-12), 1.999999999998e-12, within: 1e-24)
+    failed += near("exponential quantile", stats.Exponential(rate: 2.0).quantile(0.5), log(2.0) / 2.0)
+    failed += near("uniform quantile", stats.Uniform(low: 2.0, high: 6.0).quantile(0.25), 3.0)
+
+    failed += near("Gumbel: the 100-year example", stats.Gumbel(location: 100.0, scale: 25.0).quantile(0.99), 100.0 - 25.0 * log(-log(0.99)))
+    failed += near("GEV(κ 0.2) quantile(0.99)", stats.GEV(location: 10.0, scale: 2.0, shape: 0.2).quantile(0.99), 16.014928526803793)
+    failed += near("GEV(κ -0.2) cdf(15)", stats.GEV(location: 10.0, scale: 2.0, shape: -0.2).cdf(15.0), 0.8766151199017037)
+    failed += near("GEV(κ 0) is Gumbel", stats.GEV(location: 10.0, scale: 2.0, shape: 0.0).cdf(13.0), stats.Gumbel(location: 10.0, scale: 2.0).cdf(13.0))
+    failed += near("Weibull mean", stats.Weibull(shape: 1.5, scale: 2.0).mean, 1.805490585901867)
+    failed += near("Pearson III K for skew 1, T 100", stats.PearsonIII(mean: 0.0, sd: 1.0, skew: 1.0).quantile(0.99), 3.0225587574158084)
+    failed += near("Pearson III K for skew -1, T 100", stats.PearsonIII(mean: 0.0, sd: 1.0, skew: -1.0).quantile(0.99), 1.5883756568273073)
+    failed += near("Pearson III with skew 0 is normal", stats.PearsonIII(mean: 5.0, sd: 2.0, skew: 0.0).quantile(0.9), stats.Normal(mean: 5.0, sd: 2.0).quantile(0.9))
+    let p3 = stats.PearsonIII(mean: 5.0, sd: 2.0, skew: -0.7)
+    failed += near("Pearson III cdf undoes quantile (negative skew)", p3.cdf(p3.quantile(0.2)), 0.2)
+
+    let storms = stats.Poisson(rate: 2.5)
+    failed += near("Poisson: no storms (the example)", storms.probability(0), 0.0820849986238988)
+    failed += near("Poisson cdf(3)", storms.cdf(3), 0.7575761331330662)
+    failed += holds("Poisson quantile(0.9) is 5", storms.quantile(0.9) == 5)
+    let coins = stats.Binomial(trials: 20, p: 0.3)
+    failed += near("binomial cdf(5)", coins.cdf(5), 0.4163708294474809)
+    failed += near("binomial probability(6)", coins.probability(6), 0.19163898275344238)
+    failed += holds("binomial quantile(0.5) is 6", coins.quantile(0.5) == 6)
+
+    let draws = stats.sample(stats.Normal(mean: 170.0, sd: 8.0), count: 4000)
+    failed += holds("4000 draws", draws.count == 4000)
+    failed += near("their mean is near 170", stats.mean(draws), 170.0, within: 0.003)
+    failed += near("their sd is near 8", stats.sd(draws), 8.0, within: 0.06)
+    failed
+}
+
+fn describing() -> Int {
+    var failed = 0
+    let xs = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+    failed += near("mean", stats.mean(xs), 5.0)
+    failed += holds("the mean of nothing is NaN", stats.mean([]).isNaN)
+    failed += near("sample variance", stats.variance(xs), 4.571428571428571)
+    failed += near("population sd", stats.sd(xs, population: true), 2.0)
+    failed += holds("one value has no sample variance", stats.variance([3.0]).isNaN)
+    failed += near("skewness", stats.skewness(xs), 0.8184875533567996)
+    failed += near("kurtosis", stats.kurtosis(xs), 0.9406249999999998)
+    let d = [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0]
+    failed += near("median of an even count", stats.median(d), 3.5)
+    failed += near("median example", stats.median([5.0, 1.0, 4.0, 2.0]), 3.0)
+    failed += near("quantile 0.25", stats.quantile(d, 0.25), 1.75)
+    failed += near("quantile 0.9 (the example)", stats.quantile([1.0, 2.0, 3.0, 4.0, 5.0], 0.9), 4.6)
+    failed += near("iqr", stats.iqr(d), 3.5)
+    let s = stats.describe(d)
+    failed += holds("describe", s.count == 8 && s.min == 1.0 && s.max == 9.0 && s.median == 3.5 && s.q3 - s.q1 == 3.5)
+    failed += near("correlation (the example)", stats.correlation([1.0, 2.0, 3.0], [2.0, 4.0, 7.0]), 0.9933992677987828)
+    failed += near("spearman", stats.spearman([1.0, 5.0, 2.0, 8.0, 3.0], [2.0, 9.0, 1.0, 7.0, 4.0]), 0.8)
+    failed += holds("ranks share ties", stats.ranks([10.0, 30.0, 20.0, 20.0]) == [1.0, 4.0, 2.5, 2.5])
+    failed += near("covariance", stats.covariance([1.0, 2.0, 3.0], [2.0, 4.0, 7.0]), 2.5)
+    failed += near("geometric mean", stats.geometricMean([1.0, 2.0, 4.0, 8.0]), 2.82842712474619)
+    failed += near("harmonic mean", stats.harmonicMean([40.0, 60.0]), 48.0)
+    failed += near("weighted mean", stats.weightedMean([1.0, 2.0], weights: [3.0, 1.0]), 1.25)
+    failed += near("a mean of large, close values", stats.mean([1e9 + 0.1, 1e9 + 0.2, 1e9 + 0.3]), 1e9 + 0.2, within: 1e-15)
+    failed += near("a variance of large, close values", stats.variance([1e9 + 4.0, 1e9 + 7.0, 1e9 + 13.0, 1e9 + 16.0]), 30.0, within: 1e-9)
+
+    let peaks = [320.0, 410.0, 280.0, 515.0, 390.0, 610.0, 350.0, 450.0, 295.0, 480.0, 365.0, 540.0]
+    let l = stats.lMoments(peaks)
+    failed += near("L-moment l1", l.l1, 417.0833333333333)
+    failed += near("L-moment l2", l.l2, 61.55303030303037)
+    failed += near("L-skewness", l.t3, 0.12098461538461328, within: 1e-11)
+    failed += near("L-kurtosis", l.t4, 0.043282051282052814, within: 1e-11)
+    failed
+}
+
+fn regressions() -> Int {
+    var failed = 0
+    let fit = stats.linearFit(x: [1.0, 2.0, 3.0, 4.0, 5.0], y: [2.0, 4.0, 5.0, 4.0, 5.0])
+    failed += near("slope (the example)", fit.slope, 0.6)
+    failed += near("intercept", fit.intercept, 2.2)
+    failed += near("r²", fit.rSquared, 0.6)
+    failed += near("slope's standard error", fit.slopeError, 0.28284271247461895)
+    failed += near("intercept's standard error", fit.interceptError, 0.9380831519646857)
+    failed += near("slope's p-value", fit.slopePValue(), 0.12402706265755442)
+    failed += near("predict", fit.predict(6.0), 5.8)
+    let band = fit.slopeInterval()
+    failed += near("slope interval", band.high - fit.slope, 3.182446305284263 * 0.28284271247461895, within: 1e-12)
+    failed += holds("prediction interval is wider than the mean's", fit.predictionInterval(3.0).high > fit.meanInterval(3.0).high)
+
+    let m = stats.regression(x: [[10.0, 2.0], [20.0, 3.0], [30.0, 5.0], [40.0, 4.0], [50.0, 6.0]], y: [4.1, 7.9, 12.5, 14.8, 19.6])
+    failed += holds("regression fitted", m.fitted)
+    failed += near("b0", m.coefficients[0], -0.609473684210521, within: 1e-12)
+    failed += near("b1", m.coefficients[1], 0.308421052631579)
+    failed += near("b2", m.coefficients[2], 0.7842105263157894)
+    failed += near("se b0", m.standardErrors[0], 0.13575274901181894)
+    failed += near("se b1", m.standardErrors[1], 0.006982367979695571)
+    failed += near("p b2", m.pValues[2], 0.007834529772299715, within: 1e-11)
+    failed += near("r²", m.rSquared, 0.9998720805659853)
+    failed += near("adjusted r²", m.adjustedRSquared, 0.9997441611319706)
+    failed += near("F", m.fStatistic, 7816.420454545463, within: 1e-10)
+    failed += near("F's p-value", m.fPValue, 0.00012791943401464954, within: 1e-10)
+    failed += near("predict (the example)", m.predict([35.0, 4.5]), 13.714210526315796)
+    let together = stats.regression(x: [[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]], y: [1.0, 2.0, 3.0])
+    failed += holds("columns that aren't independent don't fit", !together.fitted)
+    failed += holds("too few rows don't fit", !stats.regression(x: [[1.0, 2.0]], y: [1.0]).fitted)
+
+    let curve = stats.polynomialFit(x: [0.0, 1.0, 2.0, 3.0, 4.0], y: [1.1, 1.9, 5.2, 9.8, 17.1], degree: 2)
+    failed += near("polynomial c0", curve.coefficients[0], 1.0828571428571467, within: 1e-12)
+    failed += near("polynomial c1", curve.coefficients[1], -0.0957142857142913, within: 1e-11)
+    failed += near("polynomial c2", curve.coefficients[2], 1.0214285714285727)
+    let exact = stats.polynomialFit(x: [0.0, 1.0, 2.0, 3.0], y: [1.0, 2.0, 5.0, 10.0], degree: 2)
+    failed += near("the polynomial example", exact.predict(4.0), 17.0)
+    failed
+}
+
+fn tests() -> Int {
+    var failed = 0
+    let strength = stats.tTest([27.1, 28.3, 26.4, 27.8, 26.9, 27.5], mean: 28.0, alternative: .less)
+    failed += near("one-sample t", strength.statistic, -2.4112141108520624)
+    failed += near("one-sample p (the example)", strength.pValue, 0.030386442852676252)
+    failed += holds("the strength is below spec", strength.rejects())
+    let a = [20.1, 22.3, 19.8, 21.5, 23.0, 20.7]
+    let b = [18.2, 19.5, 17.9, 20.1, 18.8, 19.0, 18.4]
+    let welch = stats.tTest2(a, b)
+    failed += near("Welch t", welch.statistic, 4.0445222370102245)
+    failed += near("Welch p", welch.pValue, 0.003704785725832486, within: 1e-12)
+    let student = stats.tTest2(a, b, equalVariances: true)
+    failed += near("Student t", student.statistic, 4.204019486913101)
+    failed += near("Student p", student.pValue, 0.0014755560918170523, within: 1e-12)
+    let paired = stats.pairedTTest([5.1, 4.8, 6.0, 5.5, 5.9], [4.9, 4.7, 5.6, 5.6, 5.2])
+    failed += near("paired t", paired.statistic, 1.9064124952775918)
+    failed += near("paired p", paired.pValue, 0.12927936520078334)
+    let die = stats.chiSquareTest(observed: [8.0, 9.0, 19.0, 6.0, 8.0, 10.0], expected: [10.0, 10.0, 10.0, 10.0, 10.0, 10.0])
+    failed += near("chi-squared (the die)", die.statistic, 10.6)
+    failed += near("its p", die.pValue, 0.05991362580421521)
+    let table = stats.independenceTest([[20.0, 30.0], [30.0, 20.0]])
+    failed += near("independence", table.statistic, 4.0)
+    failed += near("its p", table.pValue, 0.045500263896358445)
+    let groups = stats.anova([[18.0, 20.0, 19.0], [24.0, 25.0, 23.0], [19.0, 21.0, 20.0]])
+    failed += near("anova F", groups.statistic, 21.0)
+    failed += near("anova p", groups.pValue, 0.001953125)
+    failed += holds("anova (the example) rejects", groups.rejects())
+    let ci = stats.meanInterval([9.8, 10.2, 10.1, 9.9, 10.4])
+    failed += near("mean interval low", ci.low, 9.783556783493339)
+    failed += near("mean interval high", ci.high, 10.376443216506662)
+    let r = stats.correlationTest([1.0, 2.0, 3.0, 4.0, 5.0], [2.0, 4.0, 5.0, 4.0, 5.0])
+    failed += near("correlation test is the slope's test", r.pValue, 0.12402706265755442)
+    let ks = stats.ksTest([0.1, -0.5, 1.2, 0.3, -1.1, 0.8, -0.2, 2.1, -0.7, 0.4], stats.Normal())
+    failed += near("KS D", ks.statistic, 0.14196365222307303)
+    failed += near("KS p, roughly", ks.pValue, 0.9709526215306857, within: 0.03)
+    failed
+}
+
+fn frequency() -> Int {
+    var failed = 0
+    let peaks = [320.0, 410.0, 280.0, 515.0, 390.0, 610.0, 350.0, 450.0, 295.0, 480.0, 365.0, 540.0]
+    failed += near("Gumbel by moments, 100-year", stats.returnLevel(stats.fitGumbel(peaks), period: 100.0), 742.0564353412894)
+    let lp3 = stats.fitLogPearsonIII(peaks)
+    failed += near("log-Pearson III skew", lp3.skew, 0.07427969533869204)
+    failed += near("log-Pearson III, 100-year", stats.returnLevel(lp3, period: 100.0), 731.1019425493988)
+    failed += near("return period of 600", stats.returnPeriod(lp3, 600.0), 17.002872165266535, within: 1e-11)
+    let given = stats.fitLogPearsonIII(peaks, skew: 0.0)
+    failed += near("log-Pearson III with a skew given", given.skew, 0.0)
+    let gev = stats.fitGEV(peaks)
+    failed += near("GEV shape", gev.shape, 0.0780435239282037, within: 1e-11)
+    failed += near("GEV scale", gev.scale, 94.96964954647, within: 1e-11)
+    failed += near("GEV location", gev.location, 369.1122053202825)
+    failed += near("GEV, 100-year", stats.returnLevel(gev, period: 100.0), 736.1646788420496)
+    failed += near("gamma by moments, 100-year", stats.returnLevel(stats.fitGamma(peaks), period: 100.0), 695.1048982340266, within: 1e-11)
+    failed += near("frequency factor, skew 0", stats.frequencyFactor(skew: 0.0, period: 100.0), 2.3263478740408408)
+    failed += near("frequency factor, skew 1 (Chow's table: 3.022)", stats.frequencyFactor(skew: 1.0, period: 100.0), 3.0225587574158084)
+    failed += near("Gumbel's K for 100 years", stats.gumbelFactor(period: 100.0), 3.136668429769573)
+    let points = stats.plottingPositions([320.0, 410.0, 280.0, 515.0])
+    failed += holds("plotting positions rank from the largest", points[0].value == 515.0 && points[0].rank == 1 && points[3].value == 280.0)
+    failed += near("Weibull's 5 years (the example)", points[0].returnPeriod, 5.0)
+    let g = stats.plottingPositions([320.0, 410.0, 280.0, 515.0], method: .gringorten)
+    failed += near("Gringorten", g[0].exceedance, 0.56 / 4.12)
+    let ksPeaks = stats.ksTest(peaks, stats.fitGumbel(peaks))
+    failed += holds("the peaks fit a Gumbel (D {ksPeaks.statistic})", ksPeaks.statistic < 0.2)
+    failed
+}
+
+fn main() {
+    let failures = special() + distributions() + describing() + regressions() + tests() + frequency()
+    if failures > 0 {
+        print("{failures} failed")
+        exit(1)
+    }
+    print("all passed")
+}

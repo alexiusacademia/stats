@@ -1,0 +1,459 @@
+// stats: regression. Fitting a straight line, a polynomial or a plane
+// through data by least squares, with the uncertainty of each coefficient
+// and intervals for predictions.
+//
+// Author: Alexius Academia
+// Date: 2026-12-04
+
+// A range of values, like a confidence interval.
+public struct Interval {
+    low: Float
+    high: Float
+
+    // Whether `x` lies in the interval (its ends included).
+    fn contains(_ x: Float) -> Bool {
+        x >= low && x <= high
+    }
+}
+
+// The t value that leaves (1 - confidence) / 2 in each tail, for an
+// interval with `df` degrees of freedom.
+fn tCritical(_ confidence: Float, _ df: Float) -> Float {
+    StudentT(df: df).quantile(1.0 - (1.0 - confidence) / 2.0)
+}
+
+// A straight line y = intercept + slope × x fitted by least squares.
+// `stats.linearFit(x:y:)` makes one.
+//
+// Fields:
+//   slope: How much y changes for each unit of x.
+//   intercept: y where x is 0.
+//   r: Pearson's correlation coefficient, from -1 to 1.
+//   rSquared: The share of y's variance the line explains, from 0 to 1.
+//   standardError: The standard deviation of the points about the line
+//                  (the residual standard error), with n - 2 degrees of
+//                  freedom.
+//   slopeError: The standard error of `slope`.
+//   interceptError: The standard error of `intercept`.
+//   count: How many points.
+//   meanX: The mean of x.
+//   sxx: The sum of squared differences of x from its mean.
+public struct LinearFit {
+    slope: Float
+    intercept: Float
+    r: Float
+    rSquared: Float
+    standardError: Float
+    slopeError: Float
+    interceptError: Float
+    count: Int
+    meanX: Float
+    sxx: Float
+
+    // The residual degrees of freedom, n - 2.
+    df: Float { Float(count - 2) }
+
+    // The line's y at `x`.
+    fn predict(_ x: Float) -> Float {
+        intercept + slope * x
+    }
+
+    // A confidence interval for the slope (0.95 for 95%).
+    fn slopeInterval(confidence: Float = 0.95) -> Interval {
+        let t = tCritical(confidence, df)
+        Interval(low: slope - t * slopeError, high: slope + t * slopeError)
+    }
+
+    // A confidence interval for the intercept.
+    fn interceptInterval(confidence: Float = 0.95) -> Interval {
+        let t = tCritical(confidence, df)
+        Interval(low: intercept - t * interceptError, high: intercept + t * interceptError)
+    }
+
+    // A confidence interval for the mean of y at `x`: where the true line
+    // passes.
+    fn meanInterval(_ x: Float, confidence: Float = 0.95) -> Interval {
+        let t = tCritical(confidence, df)
+        let y = predict(x)
+        let half = t * standardError * sqrt(1.0 / Float(count) + (x - meanX) * (x - meanX) / sxx)
+        Interval(low: y - half, high: y + half)
+    }
+
+    // A prediction interval at `x`: where a single new point is likely to
+    // fall.
+    fn predictionInterval(_ x: Float, confidence: Float = 0.95) -> Interval {
+        let t = tCritical(confidence, df)
+        let y = predict(x)
+        let half = t * standardError * sqrt(1.0 + 1.0 / Float(count) + (x - meanX) * (x - meanX) / sxx)
+        Interval(low: y - half, high: y + half)
+    }
+
+    // The p-value of the slope: the chance of a slope this far from zero
+    // if x and y were unrelated.
+    fn slopePValue() -> Float {
+        2.0 * StudentT(df: df).survival(abs(slope / slopeError))
+    }
+}
+
+// The straight line through points (x[i], y[i]) that makes the sum of
+// squared vertical distances smallest.
+//
+// Parameters:
+//   x: The x of each point.
+//   y: The y of each point: as many as x. At least two points with
+//      different x; the errors and intervals need at least three.
+//
+// Example:
+//   let fit = stats.linearFit(x: [1.0, 2.0, 3.0, 4.0, 5.0], y: [2.0, 4.0, 5.0, 4.0, 5.0])
+//   print("y = {fit.intercept} + {fit.slope} x, r² {fit.rSquared}")
+//   // y = 2.2 + 0.6 x, r² 0.5999999999999999
+public fn linearFit(x: [Float], y: [Float]) -> LinearFit {
+    let n = x.count
+    if n != y.count || n < 2 {
+        return LinearFit(slope: nan, intercept: nan, r: nan, rSquared: nan, standardError: nan, slopeError: nan, interceptError: nan, count: n, meanX: nan, sxx: nan)
+    }
+    let mx = mean(x)
+    let my = mean(y)
+    var sxx = 0.0
+    var sxy = 0.0
+    var syy = 0.0
+    for i in 0..n {
+        let dx = x[i] - mx
+        let dy = y[i] - my
+        sxx += dx * dx
+        sxy += dx * dy
+        syy += dy * dy
+    }
+    let slope = sxy / sxx
+    let intercept = my - slope * mx
+    var sse = 0.0
+    for i in 0..n {
+        let e = y[i] - intercept - slope * x[i]
+        sse += e * e
+    }
+    let r = max(-1.0, min(1.0, sxy / sqrt(sxx * syy)))
+    var s = nan
+    if n > 2 {
+        s = sqrt(sse / Float(n - 2))
+    }
+    LinearFit(slope: slope, intercept: intercept, r: r, rSquared: if syy > 0.0 { 1.0 - sse / syy } else { 1.0 }, standardError: s, slopeError: s / sqrt(sxx), interceptError: s * sqrt(1.0 / Float(n) + mx * mx / sxx), count: n, meanX: mx, sxx: sxx)
+}
+
+// A linear model y = b0 + b1 x1 + b2 x2 + … fitted by least squares.
+// `stats.regression(x:y:)` makes one.
+//
+// Fields:
+//   coefficients: b0 (the intercept, when there is one), then one for
+//                 each column of x, in order.
+//   standardErrors: The standard error of each coefficient.
+//   tValues: Each coefficient divided by its standard error.
+//   pValues: The chance of a coefficient this far from zero if its
+//            variable had no effect (two-sided).
+//   rSquared: The share of y's variance the model explains.
+//   adjustedRSquared: rSquared adjusted for the number of variables.
+//   standardError: The residual standard error.
+//   fStatistic: The F statistic of the whole model against none.
+//   fPValue: Its p-value.
+//   df: The residual degrees of freedom, n - (number of coefficients).
+//   residuals: y minus the fitted value, for each point.
+//   hasIntercept: Whether b0 is an intercept.
+//   covariance: The covariance matrix of the coefficients.
+//   fitted: Whether the fit worked. It fails when there are fewer points
+//           than coefficients, or a column is a combination of the others.
+public struct Regression {
+    coefficients: [Float]
+    standardErrors: [Float]
+    tValues: [Float]
+    pValues: [Float]
+    rSquared: Float
+    adjustedRSquared: Float
+    standardError: Float
+    fStatistic: Float
+    fPValue: Float
+    df: Float
+    residuals: [Float]
+    hasIntercept: Bool
+    covariance: [[Float]]
+    fitted: Bool
+
+    // The model's y for one row of x values (one per column, without the
+    // intercept's 1).
+    fn predict(_ row: [Float]) -> Float {
+        var y = 0.0
+        var k = 0
+        if hasIntercept {
+            y = coefficients[0]
+            k = 1
+        }
+        for j in 0..row.count {
+            y += coefficients[k + j] * row[j]
+        }
+        y
+    }
+
+    // A confidence interval for coefficient i.
+    fn interval(_ i: Int, confidence: Float = 0.95) -> Interval {
+        let t = tCritical(confidence, df)
+        Interval(low: coefficients[i] - t * standardErrors[i], high: coefficients[i] + t * standardErrors[i])
+    }
+}
+
+// Least squares with several variables.
+//
+// Parameters:
+//   x: One row per observation, each with a value for every variable:
+//      `[[x1, x2], [x1, x2], …]`.
+//   y: The observed value of each row.
+//   intercept: Whether to fit an intercept b0 (true by default).
+//
+// Returns:
+//   A `Regression`. Check `fitted`: it is false when there are fewer rows
+//   than coefficients or the columns aren't independent.
+//
+// Example:
+//   // Runoff from rainfall (mm) and catchment area (km²).
+//   let fit = stats.regression(x: [[10.0, 2.0], [20.0, 3.0], [30.0, 5.0], [40.0, 4.0], [50.0, 6.0]], y: [4.1, 7.9, 12.5, 14.8, 19.6])
+//   print(fit.coefficients)          // b0, b1 (rain), b2 (area)
+//   print(fit.predict([35.0, 4.5]))
+public fn regression(x: [[Float]], y: [Float], intercept: Bool = true) -> Regression {
+    let n = y.count
+    var columns = 0
+    if !x.isEmpty {
+        columns = x[0].count
+    }
+    let p = columns + if intercept { 1 } else { 0 }
+    var failed = Regression(coefficients: [], standardErrors: [], tValues: [], pValues: [], rSquared: nan, adjustedRSquared: nan, standardError: nan, fStatistic: nan, fPValue: nan, df: Float(n - p), residuals: [], hasIntercept: intercept, covariance: [], fitted: false)
+    if x.count != n || n < p || p == 0 {
+        return failed
+    }
+    // The design matrix, one row per observation.
+    var a: [[Float]] = []
+    for row in x {
+        if row.count != columns {
+            return failed
+        }
+        var r: [Float] = []
+        if intercept {
+            r.append(1.0)
+        }
+        r.appendAll(row)
+        a.append(r)
+    }
+    let qr = householder(a, y)
+    if !qr.ok {
+        return failed
+    }
+    let b = qr.solution
+    // (XᵀX)⁻¹ = R⁻¹ R⁻ᵀ
+    let rInverse = upperInverse(qr.r)
+    var cov: [[Float]] = []
+    for i in 0..p {
+        var line: [Float] = []
+        for j in 0..p {
+            var s = 0.0
+            for k in max(i, j)..p {
+                s += rInverse[i][k] * rInverse[j][k]
+            }
+            line.append(s)
+        }
+        cov.append(line)
+    }
+    var residuals: [Float] = []
+    var sse = 0.0
+    for i in 0..n {
+        var fit = 0.0
+        for j in 0..p {
+            fit += a[i][j] * b[j]
+        }
+        residuals.append(y[i] - fit)
+        sse += (y[i] - fit) * (y[i] - fit)
+    }
+    var sst = 0.0
+    if intercept {
+        sst = squares(y, mean(y))
+    } else {
+        for v in y {
+            sst += v * v
+        }
+    }
+    let df = Float(n - p)
+    let s2 = sse / df
+    var errors: [Float] = []
+    var tValues: [Float] = []
+    var pValues: [Float] = []
+    for j in 0..p {
+        let se = sqrt(s2 * cov[j][j])
+        errors.append(se)
+        let t = b[j] / se
+        tValues.append(t)
+        pValues.append(2.0 * StudentT(df: df).survival(abs(t)))
+    }
+    for i in 0..p {
+        for j in 0..p {
+            cov[i][j] *= s2
+        }
+    }
+    let r2 = 1.0 - sse / sst
+    let modelDf = Float(p - if intercept { 1 } else { 0 })
+    let totalDf = Float(n - if intercept { 1 } else { 0 })
+    let f = ((sst - sse) / modelDf) / s2
+    Regression(coefficients: b, standardErrors: errors, tValues: tValues, pValues: pValues, rSquared: r2, adjustedRSquared: 1.0 - (1.0 - r2) * totalDf / df, standardError: sqrt(s2), fStatistic: f, fPValue: FisherF(df1: modelDf, df2: df).survival(f), df: df, residuals: residuals, hasIntercept: intercept, covariance: cov, fitted: true)
+}
+
+// A polynomial y = c0 + c1 x + c2 x² + … fitted by least squares.
+// `stats.polynomialFit(x:y:degree:)` makes one.
+//
+// Fields:
+//   coefficients: c0, c1, … up to the degree.
+//   regression: The full regression, with each coefficient's standard
+//               error and p-value, r² and more.
+public struct PolynomialFit {
+    coefficients: [Float]
+    regression: Regression
+
+    rSquared: Float { regression.rSquared }
+
+    // The polynomial's y at `x`.
+    fn predict(_ x: Float) -> Float {
+        var y = 0.0
+        var i = coefficients.count - 1
+        while i >= 0 {
+            y = y * x + coefficients[i]
+            i -= 1
+        }
+        y
+    }
+}
+
+// The polynomial of a given degree through points (x[i], y[i]) by least
+// squares: a curve when a straight line won't do, like a rating curve or a
+// stage-storage curve.
+//
+// Example:
+//   let fit = stats.polynomialFit(x: [0.0, 1.0, 2.0, 3.0], y: [1.0, 2.0, 5.0, 10.0], degree: 2)
+//   print(fit.coefficients)   // [1.0, 0.0, 1.0]: y = 1 + x²
+public fn polynomialFit(x: [Float], y: [Float], degree: Int) -> PolynomialFit {
+    var rows: [[Float]] = []
+    for v in x {
+        var row: [Float] = []
+        var power = 1.0
+        for _ in 0..degree {
+            power *= v
+            row.append(power)
+        }
+        rows.append(row)
+    }
+    let fit = regression(x: rows, y: y)
+    PolynomialFit(coefficients: fit.coefficients, regression: fit)
+}
+
+// The result of a QR factorization: R (upper triangular, p × p) and the
+// least squares solution.
+struct QR {
+    r: [[Float]]
+    solution: [Float]
+    ok: Bool
+}
+
+// Solves the least squares problem a·b ≈ y by Householder reflections,
+// which keep the precision that forming aᵀa would lose.
+fn householder(_ matrix: [[Float]], _ rhs: [Float]) -> QR {
+    var a = matrix
+    var y = rhs
+    let n = a.count
+    let p = a[0].count
+    var largest = 0.0
+    for j in 0..p {
+        // The column below the diagonal, reflected onto its first entry.
+        var norm = 0.0
+        for i in j..n {
+            norm += a[i][j] * a[i][j]
+        }
+        norm = sqrt(norm)
+        largest = max(largest, norm)
+        if norm <= 1e-13 * max(1.0, largest) {
+            return QR(r: [], solution: [], ok: false)
+        }
+        let alpha = if a[j][j] > 0.0 { -norm } else { norm }
+        var v: [Float] = []
+        for i in j..n {
+            v.append(a[i][j])
+        }
+        v[0] -= alpha
+        var vv = 0.0
+        for e in v {
+            vv += e * e
+        }
+        if vv > 0.0 {
+            for k in j..p {
+                var dot = 0.0
+                for i in j..n {
+                    dot += v[i - j] * a[i][k]
+                }
+                let scale = 2.0 * dot / vv
+                for i in j..n {
+                    a[i][k] -= scale * v[i - j]
+                }
+            }
+            var dot = 0.0
+            for i in j..n {
+                dot += v[i - j] * y[i]
+            }
+            let scale = 2.0 * dot / vv
+            for i in j..n {
+                y[i] -= scale * v[i - j]
+            }
+        }
+    }
+    var r: [[Float]] = []
+    for i in 0..p {
+        var row: [Float] = []
+        for j in 0..p {
+            row.append(if j >= i { a[i][j] } else { 0.0 })
+        }
+        r.append(row)
+    }
+    // Back substitution: R b = (Qᵀy)[0..p].
+    var b: [Float] = r.map { row in 0.0 }
+    var i = p - 1
+    while i >= 0 {
+        var s = y[i]
+        for k in (i + 1)..p {
+            s -= r[i][k] * b[k]
+        }
+        b[i] = s / r[i][i]
+        i -= 1
+    }
+    for j in 0..p {
+        if abs(r[j][j]) <= 1e-12 * largest {
+            return QR(r: [], solution: [], ok: false)
+        }
+    }
+    QR(r: r, solution: b, ok: true)
+}
+
+// The inverse of an upper triangular matrix.
+fn upperInverse(_ r: [[Float]]) -> [[Float]] {
+    let p = r.count
+    var inv: [[Float]] = []
+    for _ in 0..p {
+        var row: [Float] = []
+        for _ in 0..p {
+            row.append(0.0)
+        }
+        inv.append(row)
+    }
+    for j in 0..p {
+        inv[j][j] = 1.0 / r[j][j]
+        var i = j - 1
+        while i >= 0 {
+            var s = 0.0
+            for k in (i + 1)..(j + 1) {
+                s += r[i][k] * inv[k][j]
+            }
+            inv[i][j] = -s / r[i][i]
+            i -= 1
+        }
+    }
+    inv
+}

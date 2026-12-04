@@ -1,0 +1,189 @@
+// stats: fitting distributions and frequency analysis. Fit a distribution
+// to a record of yearly maxima (floods, rainfall, wind), then read off the
+// value for a return period, or the return period of a value.
+//
+// A T-year event is the value exceeded with chance 1/T in any one year:
+// the 100-year flood is the quantile 1 - 1/100 = 0.99 of the yearly peaks.
+//
+// Author: Alexius Academia
+// Date: 2026-12-04
+
+// How a distribution's parameters are estimated from data.
+public enum FitMethod {
+    // Match the sample's mean, standard deviation (and skew).
+    moments
+    // Match the sample's L-moments, which a few outliers sway less.
+    lMoments
+}
+
+// The normal distribution with the sample's mean and standard deviation.
+public fn fitNormal(_ xs: [Float]) -> Normal {
+    Normal(mean: mean(xs), sd: sd(xs))
+}
+
+// The log-normal distribution whose ln(x) has the sample's mean and
+// standard deviation. Every value must be above zero.
+public fn fitLogNormal(_ xs: [Float]) -> LogNormal {
+    let logs = xs.map { x in log(x) }
+    LogNormal(mu: mean(logs), sigma: sd(logs))
+}
+
+// The gamma distribution with the sample's mean and variance.
+public fn fitGamma(_ xs: [Float]) -> Gamma {
+    let m = mean(xs)
+    let v = variance(xs)
+    Gamma(shape: m * m / v, scale: v / m)
+}
+
+// The exponential distribution with the sample's mean.
+public fn fitExponential(_ xs: [Float]) -> Exponential {
+    Exponential(rate: 1.0 / mean(xs))
+}
+
+// The Gumbel distribution fitted to a sample: by moments (the classic
+// method in hydrology texts: scale = √6 sd / π, location = mean - γ scale)
+// or by L-moments.
+//
+// Example:
+//   let peaks = [320.0, 410.0, 280.0, 515.0, 390.0, 610.0, 350.0, 450.0]
+//   let g = stats.fitGumbel(peaks)
+//   print(stats.returnLevel(g, period: 100.0))
+public fn fitGumbel(_ xs: [Float], method: FitMethod = .moments) -> Gumbel {
+    match method {
+        .moments -> {
+            let scale = sqrt(6.0) * sd(xs) / pi
+            Gumbel(location: mean(xs) - eulerGamma * scale, scale: scale)
+        }
+        .lMoments -> {
+            let l = lMoments(xs)
+            let scale = l.l2 / log(2.0)
+            Gumbel(location: l.l1 - eulerGamma * scale, scale: scale)
+        }
+    }
+}
+
+// The generalized extreme value distribution fitted by L-moments, with
+// Hosking's approximation for the shape (good to 9e-4 for L-skewness from
+// -0.5 to 0.5). Needs at least 4 values; 20 or more give a usable shape.
+public fn fitGEV(_ xs: [Float]) -> GEV {
+    let l = lMoments(xs)
+    let c = 2.0 / (3.0 + l.t3) - log(2.0) / log(3.0)
+    let k = 7.8590 * c + 2.9554 * c * c
+    if abs(k) < 1e-9 {
+        let scale = l.l2 / log(2.0)
+        return GEV(location: l.l1 - eulerGamma * scale, scale: scale, shape: 0.0)
+    }
+    let g = gamma(1.0 + k)
+    let scale = l.l2 * k / ((1.0 - pow(2.0, -k)) * g)
+    GEV(location: l.l1 - scale * (1.0 - g) / k, scale: scale, shape: k)
+}
+
+// The Pearson type III distribution with the sample's mean, standard
+// deviation and (adjusted) skew.
+public fn fitPearsonIII(_ xs: [Float]) -> PearsonIII {
+    PearsonIII(mean: mean(xs), sd: sd(xs), skew: skewness(xs))
+}
+
+// The log-Pearson type III distribution fitted by the moments of the
+// base-10 logarithms, as in US Bulletin 17B. Every value must be above
+// zero.
+//
+// Parameters:
+//   xs: The yearly peaks.
+//   skew: A skew to use instead of the sample's: a weighted skew that
+//         takes in a regional (generalized) skew, which Bulletin 17B
+//         recommends for short records. Left out, the sample's skew of
+//         the logs is used.
+//
+// Example:
+//   let flows = [12400.0, 8600.0, 15300.0, 9900.0, 21000.0, 11200.0, 7300.0, 13800.0, 10100.0, 18200.0]
+//   let lp3 = stats.fitLogPearsonIII(flows)
+//   print(stats.returnLevel(lp3, period: 100.0))
+public fn fitLogPearsonIII(_ xs: [Float], skew: Float? = nil) -> LogPearsonIII {
+    let logs = xs.map { x in log10(x) }
+    LogPearsonIII(mu: mean(logs), sigma: sd(logs), skew: skew ?? skewness(logs))
+}
+
+// The value with return period `period` (in years, or whatever interval
+// the data is one maximum per): the value exceeded with chance 1/period
+// each interval. The 100-year flood is `returnLevel(d, period: 100.0)`.
+public fn returnLevel(_ d: Distribution, period: Float) -> Float {
+    d.quantile(1.0 - 1.0 / period)
+}
+
+// The return period of `value`: 1 / (the chance of exceeding it).
+public fn returnPeriod(_ d: Distribution, _ value: Float) -> Float {
+    1.0 / d.survival(value)
+}
+
+// The frequency factor K of the Pearson type III distribution: the
+// T-year event is mean + K × sd. The numbers in the frequency factor
+// tables of hydrology texts.
+//
+// Example:
+//   print(stats.frequencyFactor(skew: 0.0, period: 100.0))   // 2.3263478740408408
+public fn frequencyFactor(skew: Float, period: Float) -> Float {
+    PearsonIII(mean: 0.0, sd: 1.0, skew: skew).quantile(1.0 - 1.0 / period)
+}
+
+// The frequency factor of the Gumbel distribution fitted by moments, for
+// an infinite record: K = -(√6/π)(γ + ln ln(T / (T - 1))).
+public fn gumbelFactor(period: Float) -> Float {
+    -sqrt(6.0) / pi * (eulerGamma + log(log(period / (period - 1.0))))
+}
+
+// How a ranked value's chance of being exceeded is estimated from its rank.
+public enum PlottingPosition {
+    // m / (n + 1): the usual one, unbiased for the exceedance chance.
+    weibull
+    // (m - 0.44) / (n + 0.12): for Gumbel and GEV paper.
+    gringorten
+    // (m - 0.4) / (n + 0.2): a compromise for any distribution.
+    cunnane
+    // (m - 0.5) / n.
+    hazen
+    // (m - 0.375) / (n + 0.25): for normal paper.
+    blom
+}
+
+// A value with its rank in the record and its estimated chance of being
+// exceeded.
+//
+// Fields:
+//   value: The value.
+//   rank: 1 for the largest.
+//   exceedance: The estimated chance of a value this large or larger in
+//               one interval.
+//   returnPeriod: 1 / exceedance.
+public struct RankedValue {
+    value: Float
+    rank: Int
+    exceedance: Float
+    returnPeriod: Float
+}
+
+// The values ranked from the largest, each with its plotting position:
+// the points to draw on probability paper beside a fitted distribution.
+//
+// Example:
+//   for p in stats.plottingPositions([320.0, 410.0, 280.0, 515.0]) {
+//       print("{p.value}: {p.returnPeriod} years")
+//   }
+//   // 515.0: 5.0 years, 410.0: 2.5 years, …
+public fn plottingPositions(_ xs: [Float], method: PlottingPosition = .weibull) -> [RankedValue] {
+    let sorted = xs.sorted { a, b in a > b }
+    let n = Float(xs.count)
+    var points: [RankedValue] = []
+    for i in 0..sorted.count {
+        let m = Float(i + 1)
+        let p = match method {
+            .weibull -> m / (n + 1.0)
+            .gringorten -> (m - 0.44) / (n + 0.12)
+            .cunnane -> (m - 0.4) / (n + 0.2)
+            .hazen -> (m - 0.5) / n
+            .blom -> (m - 0.375) / (n + 0.25)
+        }
+        points.append(RankedValue(value: sorted[i], rank: i + 1, exceedance: p, returnPeriod: 1.0 / p))
+    }
+    points
+}

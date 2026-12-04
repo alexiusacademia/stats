@@ -1,0 +1,373 @@
+// stats: describing data. Averages, spread, shape, quantiles, ranks and
+// how two sets of numbers move together.
+//
+// Every function takes a list of Floats and gives `NaN` when the list is
+// too short for an answer (an empty list has no mean; one value has no
+// sample variance), rather than stopping the program.
+//
+// Author: Alexius Academia
+// Date: 2026-12-04
+
+// The arithmetic mean: the sum divided by the count.
+//
+// Example:
+//   print(stats.mean([2.0, 4.0, 9.0]))   // 5.0
+public fn mean(_ xs: [Float]) -> Float {
+    if xs.isEmpty {
+        return nan
+    }
+    // Two passes: the second adds the residuals, which corrects the
+    // rounding of the first.
+    let first = xs.sum() / Float(xs.count)
+    var residual = 0.0
+    for x in xs {
+        residual += x - first
+    }
+    first + residual / Float(xs.count)
+}
+
+// The mean of `xs`, each counted `weights[i]` times.
+public fn weightedMean(_ xs: [Float], weights: [Float]) -> Float {
+    if xs.isEmpty || xs.count != weights.count {
+        return nan
+    }
+    var total = 0.0
+    var weight = 0.0
+    for i in 0..xs.count {
+        total += xs[i] * weights[i]
+        weight += weights[i]
+    }
+    total / weight
+}
+
+// The geometric mean: the nth root of the product. For growth rates and
+// ratios. `NaN` if any value is negative.
+public fn geometricMean(_ xs: [Float]) -> Float {
+    if xs.isEmpty {
+        return nan
+    }
+    var logs = 0.0
+    for x in xs {
+        if x < 0.0 {
+            return nan
+        }
+        logs += log(x)
+    }
+    exp(logs / Float(xs.count))
+}
+
+// The harmonic mean: the count divided by the sum of reciprocals. For
+// averaging rates, like speeds over the same distance.
+public fn harmonicMean(_ xs: [Float]) -> Float {
+    if xs.isEmpty {
+        return nan
+    }
+    var sum = 0.0
+    for x in xs {
+        if x <= 0.0 {
+            return nan
+        }
+        sum += 1.0 / x
+    }
+    Float(xs.count) / sum
+}
+
+// The middle value of the sorted list (the mean of the two middle values
+// when the count is even).
+//
+// Example:
+//   print(stats.median([5.0, 1.0, 4.0, 2.0]))   // 3.0
+public fn median(_ xs: [Float]) -> Float {
+    quantile(xs, 0.5)
+}
+
+// The value below which a share `p` (0 to 1) of the data falls, between
+// data points by straight lines. This is the usual definition (Excel's
+// PERCENTILE.INC, R's type 7 and NumPy's default): the smallest value is
+// quantile 0 and the largest quantile 1.
+//
+// Example:
+//   let xs = [1.0, 2.0, 3.0, 4.0, 5.0]
+//   print(stats.quantile(xs, 0.25))   // 2.0
+//   print(stats.quantile(xs, 0.9))    // 4.6
+public fn quantile(_ xs: [Float], _ p: Float) -> Float {
+    if xs.isEmpty || p.isNaN || p < 0.0 || p > 1.0 {
+        return nan
+    }
+    sortedQuantile(xs.sorted(), p)
+}
+
+// Several quantiles of the same data, sorting it once.
+public fn quantiles(_ xs: [Float], _ ps: [Float]) -> [Float] {
+    let sorted = xs.sorted()
+    ps.map { p in
+        if sorted.isEmpty || p.isNaN || p < 0.0 || p > 1.0 { nan } else { sortedQuantile(sorted, p) }
+    }
+}
+
+// The quantile `p` of an already sorted, non-empty list.
+fn sortedQuantile(_ sorted: [Float], _ p: Float) -> Float {
+    let h = Float(sorted.count - 1) * p
+    let i = Int(floor(h))
+    if i + 1 >= sorted.count {
+        return sorted[sorted.count - 1]
+    }
+    sorted[i] + (h - Float(i)) * (sorted[i + 1] - sorted[i])
+}
+
+// The interquartile range: the spread of the middle half of the data,
+// quantile 0.75 minus quantile 0.25.
+public fn iqr(_ xs: [Float]) -> Float {
+    let q = quantiles(xs, [0.25, 0.75])
+    q[1] - q[0]
+}
+
+// The sum of squared differences from the mean.
+fn squares(_ xs: [Float], _ m: Float) -> Float {
+    var sum = 0.0
+    var drift = 0.0
+    for x in xs {
+        sum += (x - m) * (x - m)
+        drift += x - m
+    }
+    // The second term corrects the rounding in `m`.
+    sum - drift * drift / Float(xs.count)
+}
+
+// The variance: the mean squared difference from the mean. By default the
+// sample variance (dividing by n - 1), which estimates the variance of
+// the population the data was drawn from; `population: true` divides by n,
+// for data that is the whole population.
+//
+// Example:
+//   print(stats.variance([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]))   // 4.571428571428571
+public fn variance(_ xs: [Float], population: Bool = false) -> Float {
+    let n = xs.count
+    if n == 0 || (n == 1 && !population) {
+        return nan
+    }
+    let divisor = if population { Float(n) } else { Float(n - 1) }
+    squares(xs, mean(xs)) / divisor
+}
+
+// The standard deviation: the square root of the variance, in the data's
+// own units. By default the sample standard deviation (n - 1).
+//
+// Example:
+//   print(stats.sd([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0], population: true))   // 2.0
+public fn sd(_ xs: [Float], population: Bool = false) -> Float {
+    sqrt(variance(xs, population: population))
+}
+
+// The standard error of the mean: how far the sample mean is likely to be
+// from the true mean, sd / √n.
+public fn standardError(_ xs: [Float]) -> Float {
+    sd(xs) / sqrt(Float(xs.count))
+}
+
+// The coefficient of variation: the sample standard deviation as a share
+// of the mean.
+public fn coefficientOfVariation(_ xs: [Float]) -> Float {
+    sd(xs) / mean(xs)
+}
+
+// The sample skewness: how lopsided the data is. Positive when it has a
+// long tail of large values (as flood peaks do), negative for a long tail
+// of small ones, 0 when symmetric. This is the adjusted estimate
+// n / ((n-1)(n-2)) Σ((x - mean)/sd)³ that Excel's SKEW and US Bulletin 17
+// use. Needs at least 3 values.
+public fn skewness(_ xs: [Float]) -> Float {
+    let n = Float(xs.count)
+    if xs.count < 3 {
+        return nan
+    }
+    let m = mean(xs)
+    let s = sd(xs)
+    var sum = 0.0
+    for x in xs {
+        let z = (x - m) / s
+        sum += z * z * z
+    }
+    n / ((n - 1.0) * (n - 2.0)) * sum
+}
+
+// The sample excess kurtosis: how heavy the tails are compared with a
+// normal distribution (0). The adjusted estimate Excel's KURT uses. Needs
+// at least 4 values.
+public fn kurtosis(_ xs: [Float]) -> Float {
+    let n = Float(xs.count)
+    if xs.count < 4 {
+        return nan
+    }
+    let m = mean(xs)
+    let s = sd(xs)
+    var sum = 0.0
+    for x in xs {
+        let z = (x - m) / s
+        sum += z * z * z * z
+    }
+    n * (n + 1.0) / ((n - 1.0) * (n - 2.0) * (n - 3.0)) * sum - 3.0 * (n - 1.0) * (n - 1.0) / ((n - 2.0) * (n - 3.0))
+}
+
+// Each value as a number of standard deviations from the mean.
+public fn zScores(_ xs: [Float]) -> [Float] {
+    let m = mean(xs)
+    let s = sd(xs)
+    xs.map { x in (x - m) / s }
+}
+
+// The rank of each value, 1 for the smallest; tied values share the mean
+// of their ranks.
+//
+// Example:
+//   print(stats.ranks([10.0, 30.0, 20.0, 20.0]))   // [1.0, 4.0, 2.5, 2.5]
+public fn ranks(_ xs: [Float]) -> [Float] {
+    var indexes: [Int] = []
+    for i in 0..xs.count {
+        indexes.append(i)
+    }
+    let order = indexes.sorted { a, b in xs[a] < xs[b] }
+    var result: [Float] = xs.map { x in 0.0 }
+    var i = 0
+    while i < order.count {
+        var j = i
+        while j + 1 < order.count && xs[order[j + 1]] == xs[order[i]] {
+            j += 1
+        }
+        let rank = Float(i + j) / 2.0 + 1.0
+        for k in i..(j + 1) {
+            result[order[k]] = rank
+        }
+        i = j + 1
+    }
+    result
+}
+
+// The sample covariance of two lists of the same length: how they vary
+// together.
+public fn covariance(_ x: [Float], _ y: [Float]) -> Float {
+    if x.count != y.count || x.count < 2 {
+        return nan
+    }
+    let mx = mean(x)
+    let my = mean(y)
+    var sum = 0.0
+    for i in 0..x.count {
+        sum += (x[i] - mx) * (y[i] - my)
+    }
+    sum / Float(x.count - 1)
+}
+
+// Pearson's correlation coefficient r, from -1 to 1: how close to a
+// straight line the points (x, y) lie.
+//
+// Example:
+//   print(stats.correlation([1.0, 2.0, 3.0], [2.0, 4.0, 7.0]))   // 0.9933992677987828
+public fn correlation(_ x: [Float], _ y: [Float]) -> Float {
+    if x.count != y.count || x.count < 2 {
+        return nan
+    }
+    let mx = mean(x)
+    let my = mean(y)
+    var sxy = 0.0
+    var sxx = 0.0
+    var syy = 0.0
+    for i in 0..x.count {
+        let dx = x[i] - mx
+        let dy = y[i] - my
+        sxy += dx * dy
+        sxx += dx * dx
+        syy += dy * dy
+    }
+    max(-1.0, min(1.0, sxy / sqrt(sxx * syy)))
+}
+
+// Spearman's rank correlation, from -1 to 1: how close to always rising
+// (or always falling) y is as x rises, whether or not along a straight
+// line. Pearson's r of the ranks.
+public fn spearman(_ x: [Float], _ y: [Float]) -> Float {
+    correlation(ranks(x), ranks(y))
+}
+
+// The usual numbers that describe a list. `stats.describe(xs)` makes one.
+//
+// Fields:
+//   count: How many values.
+//   mean, sd: The mean and the sample standard deviation.
+//   min, q1, median, q3, max: The five-number summary (quartiles by
+//                             `quantile`).
+//   skewness, kurtosis: As `skewness` and `kurtosis`.
+public struct Summary {
+    count: Int
+    mean: Float
+    sd: Float
+    min: Float
+    q1: Float
+    median: Float
+    q3: Float
+    max: Float
+    skewness: Float
+    kurtosis: Float
+
+    // The summary as lines of text, for printing.
+    fn describe() -> String {
+        "count {count}\nmean {mean}\nsd {sd}\nmin {min}\nq1 {q1}\nmedian {median}\nq3 {q3}\nmax {max}\nskewness {skewness}\nkurtosis {kurtosis}"
+    }
+}
+
+// The usual numbers that describe a list of values, all at once.
+//
+// Example:
+//   let s = stats.describe([3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0])
+//   print("{s.median}, {s.q3 - s.q1}")   // 3.5, 3.5
+public fn describe(_ xs: [Float]) -> Summary {
+    let q = quantiles(xs, [0.0, 0.25, 0.5, 0.75, 1.0])
+    Summary(count: xs.count, mean: mean(xs), sd: sd(xs), min: q[0], q1: q[1], median: q[2], q3: q[3], max: q[4], skewness: skewness(xs), kurtosis: kurtosis(xs))
+}
+
+// The first four L-moments of a sample: like the mean, spread, skew and
+// kurtosis, but from linear combinations of the sorted data, so a few
+// extreme values sway them far less. Used to fit extreme value
+// distributions (`fitGEV`, `fitGumbel(method: .lMoments)`).
+//
+// Fields:
+//   l1: The mean.
+//   l2: The L-scale (half the mean absolute difference between two values).
+//   t3: The L-skewness l3 / l2.
+//   t4: The L-kurtosis l4 / l2.
+public struct LMoments {
+    l1: Float
+    l2: Float
+    t3: Float
+    t4: Float
+}
+
+// The sample L-moments of `xs`, from its unbiased probability-weighted
+// moments (Hosking, 1990). Needs at least 4 values.
+public fn lMoments(_ xs: [Float]) -> LMoments {
+    let n = xs.count
+    if n < 4 {
+        return LMoments(l1: nan, l2: nan, t3: nan, t4: nan)
+    }
+    let x = xs.sorted()
+    let nf = Float(n)
+    var b0 = 0.0
+    var b1 = 0.0
+    var b2 = 0.0
+    var b3 = 0.0
+    for i in 0..n {
+        let j = Float(i)
+        b0 += x[i]
+        b1 += x[i] * j / (nf - 1.0)
+        b2 += x[i] * j * (j - 1.0) / ((nf - 1.0) * (nf - 2.0))
+        b3 += x[i] * j * (j - 1.0) * (j - 2.0) / ((nf - 1.0) * (nf - 2.0) * (nf - 3.0))
+    }
+    b0 /= nf
+    b1 /= nf
+    b2 /= nf
+    b3 /= nf
+    let l2 = 2.0 * b1 - b0
+    let l3 = 6.0 * b2 - 6.0 * b1 + b0
+    let l4 = 20.0 * b3 - 30.0 * b2 + 12.0 * b1 - b0
+    LMoments(l1: b0, l2: l2, t3: l3 / l2, t4: l4 / l2)
+}

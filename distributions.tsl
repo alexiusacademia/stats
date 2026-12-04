@@ -1,0 +1,856 @@
+// stats: probability distributions. Each is a struct holding its
+// parameters, with the same four methods: `pdf` (how likely values near x
+// are), `cdf` (the chance of a value at or below x), `survival` (the chance
+// of a value above x) and `quantile` (the x below which a given share of
+// values fall), and `mean`, `variance` and `sd`.
+//
+// Author: Alexius Academia
+// Date: 2026-12-04
+
+// What every continuous distribution here can do, so that functions like
+// `ksTest`, `returnLevel` and `sample` take any of them.
+//
+// Example:
+//   let d: stats.Distribution = stats.Gumbel(location: 100.0, scale: 25.0)
+//   print(d.quantile(0.99))   // 215.00373066941447, the 100-year value
+public interface Distribution {
+    // The probability density at x.
+    fn pdf(_ x: Float) -> Float
+    // The chance of a value at or below x.
+    fn cdf(_ x: Float) -> Float
+    // The chance of a value above x: 1 - cdf(x), accurate when tiny.
+    fn survival(_ x: Float) -> Float
+    // The x with cdf(x) = p, for p from 0 to 1.
+    fn quantile(_ p: Float) -> Float
+}
+
+// `count` random values drawn from a distribution.
+//
+// Example:
+//   let heights = stats.sample(stats.Normal(mean: 170.0, sd: 8.0), count: 1000)
+public fn sample(_ d: Distribution, count: Int) -> [Float] {
+    var values: [Float] = []
+    for _ in 0..count {
+        var u = randomFloat()
+        while u == 0.0 {
+            u = randomFloat()
+        }
+        values.append(d.quantile(u))
+    }
+    values
+}
+
+// The normal (Gaussian) distribution: the bell curve.
+//
+// Fields:
+//   mean: Its centre.
+//   sd: Its standard deviation (its spread), above zero.
+//
+// Example:
+//   let z = stats.Normal()                  // the standard normal
+//   print(z.quantile(0.975))                // 1.9599639845400558
+//   print(stats.Normal(mean: 100.0, sd: 15.0).cdf(130.0))   // 0.9772498680518208
+public struct Normal: Distribution {
+    mean: Float = 0.0
+    sd: Float = 1.0
+
+    variance: Float { sd * sd }
+
+    fn pdf(_ x: Float) -> Float {
+        let z = (x - mean) / sd
+        exp(-z * z / 2.0) / (sd * sqrt(2.0 * pi))
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        normalCdf((x - mean) / sd)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        normalCdf((mean - x) / sd)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        mean + sd * normalQuantile(p)
+    }
+}
+
+// The log-normal distribution: values whose natural logarithm is normal.
+//
+// Fields:
+//   mu: The mean of ln(x).
+//   sigma: The standard deviation of ln(x), above zero.
+public struct LogNormal: Distribution {
+    mu: Float = 0.0
+    sigma: Float = 1.0
+
+    mean: Float { exp(mu + sigma * sigma / 2.0) }
+    variance: Float { (exp(sigma * sigma) - 1.0) * exp(2.0 * mu + sigma * sigma) }
+    sd: Float { sqrt(variance) }
+
+    fn pdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        let z = (log(x) - mu) / sigma
+        exp(-z * z / 2.0) / (x * sigma * sqrt(2.0 * pi))
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        normalCdf((log(x) - mu) / sigma)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 1.0
+        }
+        normalCdf((mu - log(x)) / sigma)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        exp(mu + sigma * normalQuantile(p))
+    }
+}
+
+// Student's t distribution: how a sample mean, measured in standard errors,
+// spreads around the true mean.
+//
+// Fields:
+//   df: The degrees of freedom, above zero (n - 1 for a sample of n).
+//
+// Example:
+//   print(stats.StudentT(df: 10.0).quantile(0.975))   // 2.2281388519862757
+public struct StudentT: Distribution {
+    df: Float
+
+    mean: Float {
+        if df > 1.0 { 0.0 } else { nan }
+    }
+    variance: Float {
+        if df > 2.0 { df / (df - 2.0) } else if df > 1.0 { infinity } else { nan }
+    }
+    sd: Float { sqrt(variance) }
+
+    fn pdf(_ x: Float) -> Float {
+        exp(logGamma((df + 1.0) / 2.0) - logGamma(df / 2.0) - (df + 1.0) / 2.0 * log(1.0 + x * x / df)) / sqrt(df * pi)
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if x.isNaN {
+            return nan
+        }
+        let tail = 0.5 * betaI(df / (df + x * x), df / 2.0, 0.5)
+        if x > 0.0 {
+            return 1.0 - tail
+        }
+        tail
+    }
+
+    fn survival(_ x: Float) -> Float {
+        cdf(-x)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        if p == 0.5 {
+            return 0.0
+        }
+        if p > 0.5 {
+            // Search the lower tail, where the cdf is accurate.
+            return -quantile(1.0 - p)
+        }
+        invert(p, low: -infinity, high: infinity, guess: normalQuantile(p), { x in cdf(x) }, { x in pdf(x) })
+    }
+}
+
+// The gamma distribution.
+//
+// Fields:
+//   shape: Its shape k, above zero.
+//   scale: Its scale θ, above zero. The mean is shape × scale.
+public struct Gamma: Distribution {
+    shape: Float
+    scale: Float = 1.0
+
+    mean: Float { shape * scale }
+    variance: Float { shape * scale * scale }
+    sd: Float { sqrt(variance) }
+
+    fn pdf(_ x: Float) -> Float {
+        if x < 0.0 {
+            return 0.0
+        }
+        if x == 0.0 {
+            if shape < 1.0 {
+                return infinity
+            }
+            if shape == 1.0 {
+                return 1.0 / scale
+            }
+            return 0.0
+        }
+        exp((shape - 1.0) * log(x) - x / scale - logGamma(shape) - shape * log(scale))
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        gammaP(shape, x / scale)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 1.0
+        }
+        gammaQ(shape, x / scale)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        // Wilson and Hilferty's approximation to start from.
+        let z = normalQuantile(p)
+        let w = 1.0 / (9.0 * shape)
+        var guess = shape * pow(1.0 - w + z * sqrt(w), 3.0)
+        if guess <= 0.0 || guess.isNaN {
+            guess = shape * 0.5
+        }
+        if p > 0.5 {
+            // Measure from the upper tail, where 1 - p is accurate.
+            return scale * invertUpper(1.0 - p, low: 0.0, high: infinity, guess: guess, { x in gammaQ(shape, x) }, { x in Gamma(shape: shape).pdf(x) })
+        }
+        scale * invert(p, low: 0.0, high: infinity, guess: guess, { x in gammaP(shape, x) }, { x in Gamma(shape: shape).pdf(x) })
+    }
+}
+
+// The chi-squared distribution: a sum of `df` squared standard normal
+// values.
+//
+// Fields:
+//   df: The degrees of freedom, above zero.
+//
+// Example:
+//   print(stats.ChiSquared(df: 1.0).quantile(0.95))   // 3.8414588206941285
+public struct ChiSquared: Distribution {
+    df: Float
+
+    mean: Float { df }
+    variance: Float { 2.0 * df }
+    sd: Float { sqrt(variance) }
+
+    fn pdf(_ x: Float) -> Float {
+        Gamma(shape: df / 2.0, scale: 2.0).pdf(x)
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        Gamma(shape: df / 2.0, scale: 2.0).cdf(x)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        Gamma(shape: df / 2.0, scale: 2.0).survival(x)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        Gamma(shape: df / 2.0, scale: 2.0).quantile(p)
+    }
+}
+
+// The F distribution: the ratio of two variances, as in an analysis of
+// variance or a regression's F test.
+//
+// Fields:
+//   df1: The degrees of freedom of the numerator.
+//   df2: The degrees of freedom of the denominator.
+public struct FisherF: Distribution {
+    df1: Float
+    df2: Float
+
+    mean: Float {
+        if df2 > 2.0 { df2 / (df2 - 2.0) } else { nan }
+    }
+    variance: Float {
+        if df2 > 4.0 {
+            2.0 * df2 * df2 * (df1 + df2 - 2.0) / (df1 * (df2 - 2.0) * (df2 - 2.0) * (df2 - 4.0))
+        } else {
+            nan
+        }
+    }
+    sd: Float { sqrt(variance) }
+
+    fn pdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        exp(0.5 * (df1 * log(df1 * x) + df2 * log(df2) - (df1 + df2) * log(df1 * x + df2)) - log(x) - logBeta(df1 / 2.0, df2 / 2.0))
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        betaI(df1 * x / (df1 * x + df2), df1 / 2.0, df2 / 2.0)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 1.0
+        }
+        betaI(df2 / (df2 + df1 * x), df2 / 2.0, df1 / 2.0)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        var guess = 1.0
+        if df2 > 2.0 {
+            guess = df2 / (df2 - 2.0)
+        }
+        if p > 0.5 {
+            return invertUpper(1.0 - p, low: 0.0, high: infinity, guess: guess, { x in survival(x) }, { x in pdf(x) })
+        }
+        invert(p, low: 0.0, high: infinity, guess: guess, { x in cdf(x) }, { x in pdf(x) })
+    }
+}
+
+// The beta distribution, of values between 0 and 1.
+//
+// Fields:
+//   a: The first shape α, above zero.
+//   b: The second shape β, above zero.
+public struct Beta: Distribution {
+    a: Float
+    b: Float
+
+    mean: Float { a / (a + b) }
+    variance: Float { a * b / ((a + b) * (a + b) * (a + b + 1.0)) }
+    sd: Float { sqrt(variance) }
+
+    fn pdf(_ x: Float) -> Float {
+        if x < 0.0 || x > 1.0 {
+            return 0.0
+        }
+        if (x == 0.0 && a < 1.0) || (x == 1.0 && b < 1.0) {
+            return infinity
+        }
+        if (x == 0.0 && a > 1.0) || (x == 1.0 && b > 1.0) {
+            return 0.0
+        }
+        exp((a - 1.0) * log(x) + (b - 1.0) * log(1.0 - x) - logBeta(a, b))
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        if x >= 1.0 {
+            return 1.0
+        }
+        betaI(x, a, b)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 1.0
+        }
+        if x >= 1.0 {
+            return 0.0
+        }
+        betaI(1.0 - x, b, a)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        invert(p, low: 0.0, high: 1.0, guess: mean, { x in cdf(x) }, { x in pdf(x) })
+    }
+}
+
+// The uniform distribution: every value between `low` and `high` equally
+// likely.
+public struct Uniform: Distribution {
+    low: Float = 0.0
+    high: Float = 1.0
+
+    mean: Float { (low + high) / 2.0 }
+    variance: Float { (high - low) * (high - low) / 12.0 }
+    sd: Float { sqrt(variance) }
+
+    fn pdf(_ x: Float) -> Float {
+        if x < low || x > high {
+            return 0.0
+        }
+        1.0 / (high - low)
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if x <= low {
+            return 0.0
+        }
+        if x >= high {
+            return 1.0
+        }
+        (x - low) / (high - low)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        1.0 - cdf(x)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        if p.isNaN || p < 0.0 || p > 1.0 {
+            return nan
+        }
+        low + p * (high - low)
+    }
+}
+
+// The exponential distribution: the time between events that happen at a
+// steady rate.
+//
+// Fields:
+//   rate: Events per unit of time λ, above zero. The mean is 1 / rate.
+public struct Exponential: Distribution {
+    rate: Float = 1.0
+
+    mean: Float { 1.0 / rate }
+    variance: Float { 1.0 / (rate * rate) }
+    sd: Float { 1.0 / rate }
+
+    fn pdf(_ x: Float) -> Float {
+        if x < 0.0 {
+            return 0.0
+        }
+        rate * exp(-rate * x)
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        -expm1(-rate * x)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 1.0
+        }
+        exp(-rate * x)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        if p.isNaN || p < 0.0 || p > 1.0 {
+            return nan
+        }
+        -log1p(-p) / rate
+    }
+}
+
+// The Gumbel distribution (extreme value type I, of maxima): the yearly
+// largest flood, rainfall or wind speed.
+//
+// Fields:
+//   location: Its mode ξ (the most likely value).
+//   scale: Its spread α, above zero.
+//
+// Example:
+//   let floods = stats.Gumbel(location: 100.0, scale: 25.0)
+//   print(floods.quantile(1.0 - 1.0 / 100.0))   // 215.00373066941447 (the 100-year flood)
+public struct Gumbel: Distribution {
+    location: Float
+    scale: Float
+
+    mean: Float { location + eulerGamma * scale }
+    variance: Float { pi * pi * scale * scale / 6.0 }
+    sd: Float { sqrt(variance) }
+
+    fn pdf(_ x: Float) -> Float {
+        let z = (x - location) / scale
+        exp(-z - exp(-z)) / scale
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        exp(-exp(-(x - location) / scale))
+    }
+
+    fn survival(_ x: Float) -> Float {
+        -expm1(-exp(-(x - location) / scale))
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        if p.isNaN || p < 0.0 || p > 1.0 {
+            return nan
+        }
+        location - scale * log(-log(p))
+    }
+}
+
+// The generalized extreme value (GEV) distribution, which takes in the
+// Gumbel (shape 0), Fréchet (shape below 0, a heavy upper tail) and
+// reversed Weibull (shape above 0, an upper bound). The shape's sign
+// follows Hosking, as in hydrology texts.
+//
+// Fields:
+//   location: ξ.
+//   scale: α, above zero.
+//   shape: κ.
+public struct GEV: Distribution {
+    location: Float
+    scale: Float
+    shape: Float
+
+    mean: Float {
+        if abs(shape) < 1e-9 {
+            location + eulerGamma * scale
+        } else if shape > -1.0 {
+            location + scale * (1.0 - gamma(1.0 + shape)) / shape
+        } else {
+            infinity
+        }
+    }
+    variance: Float {
+        if abs(shape) < 1e-9 {
+            pi * pi * scale * scale / 6.0
+        } else if shape > -0.5 {
+            let g1 = gamma(1.0 + shape)
+            scale * scale * (gamma(1.0 + 2.0 * shape) - g1 * g1) / (shape * shape)
+        } else {
+            infinity
+        }
+    }
+    sd: Float { sqrt(variance) }
+
+    // y such that cdf = exp(-y); NaN outside the support.
+    fn reduced(_ x: Float) -> Float {
+        let z = (x - location) / scale
+        if abs(shape) < 1e-9 {
+            return exp(-z)
+        }
+        let t = 1.0 - shape * z
+        if t <= 0.0 {
+            return nan
+        }
+        exp(log(t) / shape)
+    }
+
+    fn pdf(_ x: Float) -> Float {
+        let y = reduced(x)
+        if y.isNaN {
+            return 0.0
+        }
+        if abs(shape) < 1e-9 {
+            return y * exp(-y) / scale
+        }
+        // dy/dx = -y^(1 - κ) / α
+        exp((1.0 - shape) * log(y) - y) / scale
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        let y = reduced(x)
+        if y.isNaN {
+            // Above the upper bound (κ > 0) or below the lower one (κ < 0).
+            if shape > 0.0 {
+                return 1.0
+            }
+            return 0.0
+        }
+        exp(-y)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        let y = reduced(x)
+        if y.isNaN {
+            if shape > 0.0 {
+                return 0.0
+            }
+            return 1.0
+        }
+        -expm1(-y)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        if p.isNaN || p < 0.0 || p > 1.0 {
+            return nan
+        }
+        let y = -log(p)
+        if abs(shape) < 1e-9 {
+            return location - scale * log(y)
+        }
+        location + scale * (1.0 - exp(shape * log(y))) / shape
+    }
+}
+
+// The Weibull distribution: lifetimes, wind speeds, droughts (as minima).
+//
+// Fields:
+//   shape: k, above zero.
+//   scale: λ, above zero.
+public struct Weibull: Distribution {
+    shape: Float
+    scale: Float = 1.0
+
+    mean: Float { scale * gamma(1.0 + 1.0 / shape) }
+    variance: Float {
+        let g1 = gamma(1.0 + 1.0 / shape)
+        scale * scale * (gamma(1.0 + 2.0 / shape) - g1 * g1)
+    }
+    sd: Float { sqrt(variance) }
+
+    fn pdf(_ x: Float) -> Float {
+        if x < 0.0 {
+            return 0.0
+        }
+        let z = x / scale
+        shape / scale * pow(z, shape - 1.0) * exp(-pow(z, shape))
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        -expm1(-pow(x / scale, shape))
+    }
+
+    fn survival(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 1.0
+        }
+        exp(-pow(x / scale, shape))
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        if p.isNaN || p < 0.0 || p > 1.0 {
+            return nan
+        }
+        scale * pow(-log1p(-p), 1.0 / shape)
+    }
+}
+
+// The Pearson type III distribution: a gamma distribution moved and
+// scaled to have a given mean, standard deviation and skew (a negative
+// skew mirrors it). With a skew of 0 it is the normal distribution.
+//
+// Fields:
+//   mean: Its mean.
+//   sd: Its standard deviation, above zero.
+//   skew: Its coefficient of skewness.
+//
+// Example:
+//   // The frequency factor K for a skew of 1 and the 100-year event.
+//   print(stats.PearsonIII(mean: 0.0, sd: 1.0, skew: 1.0).quantile(0.99))   // 3.0225…
+public struct PearsonIII: Distribution {
+    mean: Float
+    sd: Float
+    skew: Float
+
+    variance: Float { sd * sd }
+
+    isNormal: Bool { abs(skew) < 1e-6 }
+    // The gamma distribution's shape, its scale (negative for a negative
+    // skew) and where it starts.
+    shapeA: Float { 4.0 / (skew * skew) }
+    scaleB: Float { sd * skew / 2.0 }
+    start: Float { mean - 2.0 * sd / skew }
+
+    fn pdf(_ x: Float) -> Float {
+        if isNormal {
+            return Normal(mean: mean, sd: sd).pdf(x)
+        }
+        let y = (x - start) / scaleB
+        if y < 0.0 {
+            return 0.0
+        }
+        Gamma(shape: shapeA).pdf(y) / abs(scaleB)
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if isNormal {
+            return Normal(mean: mean, sd: sd).cdf(x)
+        }
+        let y = (x - start) / scaleB
+        if skew > 0.0 {
+            return Gamma(shape: shapeA).cdf(y)
+        }
+        Gamma(shape: shapeA).survival(y)
+    }
+
+    fn survival(_ x: Float) -> Float {
+        if isNormal {
+            return Normal(mean: mean, sd: sd).survival(x)
+        }
+        let y = (x - start) / scaleB
+        if skew > 0.0 {
+            return Gamma(shape: shapeA).survival(y)
+        }
+        Gamma(shape: shapeA).cdf(y)
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        if isNormal {
+            return Normal(mean: mean, sd: sd).quantile(p)
+        }
+        if skew > 0.0 {
+            return start + scaleB * Gamma(shape: shapeA).quantile(p)
+        }
+        start + scaleB * Gamma(shape: shapeA).quantile(1.0 - p)
+    }
+}
+
+// The log-Pearson type III distribution: values whose base-10 logarithm
+// is Pearson type III. The distribution US Bulletin 17 uses for yearly
+// peak floods.
+//
+// Fields:
+//   mu: The mean of log10(x).
+//   sigma: The standard deviation of log10(x), above zero.
+//   skew: The skew of log10(x).
+public struct LogPearsonIII: Distribution {
+    mu: Float
+    sigma: Float
+    skew: Float
+
+    logs: PearsonIII { PearsonIII(mean: mu, sd: sigma, skew: skew) }
+
+    fn pdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        logs.pdf(log10(x)) / (x * log(10.0))
+    }
+
+    fn cdf(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        logs.cdf(log10(x))
+    }
+
+    fn survival(_ x: Float) -> Float {
+        if x <= 0.0 {
+            return 1.0
+        }
+        logs.survival(log10(x))
+    }
+
+    fn quantile(_ p: Float) -> Float {
+        pow(10.0, logs.quantile(p))
+    }
+}
+
+// The Poisson distribution: how many events happen in a fixed time when
+// they happen independently at a steady average rate.
+//
+// Fields:
+//   rate: The average number of events λ, above zero.
+//
+// Example:
+//   // Storms average 2.5 a year: the chance of a year with none.
+//   print(stats.Poisson(rate: 2.5).probability(0))   // 0.0820849986238988
+public struct Poisson {
+    rate: Float
+
+    mean: Float { rate }
+    variance: Float { rate }
+    sd: Float { sqrt(rate) }
+
+    // The chance of exactly k events.
+    fn probability(_ k: Int) -> Float {
+        if k < 0 {
+            return 0.0
+        }
+        exp(Float(k) * log(rate) - rate - logGamma(Float(k) + 1.0))
+    }
+
+    // The chance of k events or fewer.
+    fn cdf(_ k: Int) -> Float {
+        if k < 0 {
+            return 0.0
+        }
+        gammaQ(Float(k) + 1.0, rate)
+    }
+
+    // The chance of more than k events.
+    fn survival(_ k: Int) -> Float {
+        if k < 0 {
+            return 1.0
+        }
+        gammaP(Float(k) + 1.0, rate)
+    }
+
+    // The smallest k with cdf(k) ≥ p.
+    fn quantile(_ p: Float) -> Int {
+        discreteQuantile(p, guess: Int(max(0.0, floor(rate + sqrt(rate) * normalQuantile(p))))) { k in cdf(k) }
+    }
+}
+
+// The binomial distribution: how many of `trials` independent tries
+// succeed, when each succeeds with chance `p`.
+//
+// Fields:
+//   trials: The number of tries n.
+//   p: The chance each succeeds.
+public struct Binomial {
+    trials: Int
+    p: Float
+
+    mean: Float { Float(trials) * p }
+    variance: Float { Float(trials) * p * (1.0 - p) }
+    sd: Float { sqrt(variance) }
+
+    // The chance of exactly k successes.
+    fn probability(_ k: Int) -> Float {
+        if k < 0 || k > trials {
+            return 0.0
+        }
+        if p == 0.0 {
+            return if k == 0 { 1.0 } else { 0.0 }
+        }
+        if p == 1.0 {
+            return if k == trials { 1.0 } else { 0.0 }
+        }
+        let n = Float(trials)
+        let x = Float(k)
+        exp(logGamma(n + 1.0) - logGamma(x + 1.0) - logGamma(n - x + 1.0) + x * log(p) + (n - x) * log1p(-p))
+    }
+
+    // The chance of k successes or fewer.
+    fn cdf(_ k: Int) -> Float {
+        if k < 0 {
+            return 0.0
+        }
+        if k >= trials {
+            return 1.0
+        }
+        betaI(1.0 - p, Float(trials - k), Float(k) + 1.0)
+    }
+
+    // The chance of more than k successes.
+    fn survival(_ k: Int) -> Float {
+        if k < 0 {
+            return 1.0
+        }
+        if k >= trials {
+            return 0.0
+        }
+        betaI(p, Float(k) + 1.0, Float(trials - k))
+    }
+
+    // The smallest k with cdf(k) ≥ p.
+    fn quantile(_ q: Float) -> Int {
+        let guess = Int(max(0.0, floor(mean + sd * normalQuantile(q))))
+        min(trials, discreteQuantile(q, guess: guess) { k in cdf(k) })
+    }
+}
+
+// The smallest k ≥ 0 with cdf(k) ≥ p, searching from `guess`.
+fn discreteQuantile(_ p: Float, guess: Int, _ cdf: fn(Int) -> Float) -> Int {
+    if p.isNaN || p < 0.0 || p > 1.0 {
+        return -1
+    }
+    var k = max(0, guess)
+    if cdf(k) >= p {
+        while k > 0 && cdf(k - 1) >= p {
+            k -= 1
+        }
+        return k
+    }
+    while cdf(k) < p && k < 1000000000 {
+        k += 1
+    }
+    k
+}

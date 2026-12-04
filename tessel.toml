@@ -1,0 +1,12 @@
+# The version of Tessel this project uses: Tessel's commands, editors and
+# the IDE run it with this version, whatever version is installed (and
+# install it the first time). `tessel pin` changes it.
+tessel = "0.25.0"
+
+# What `tessel publish` publishes. Programs use the library by this name:
+# `tessel add stats`, then `import stats`.
+[library]
+name = "stats"
+version = "0.1.0"
+description = "Descriptive statistics, probability distributions, regression, hypothesis tests and flood frequency analysis"
+license = "MIT"

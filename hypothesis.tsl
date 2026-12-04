@@ -1,0 +1,268 @@
+// stats: hypothesis tests and confidence intervals. Whether a difference
+// in the data is likely real or could be chance: t tests, the chi-squared
+// test, one-way analysis of variance, the correlation test and the
+// Kolmogorov–Smirnov test of a fitted distribution.
+//
+// Author: Alexius Academia
+// Date: 2026-12-04
+
+// Which way a test looks for a difference.
+public enum Alternative {
+    // Different in either direction.
+    twoSided
+    // Smaller than the hypothesis says.
+    less
+    // Larger than the hypothesis says.
+    greater
+}
+
+// The outcome of a hypothesis test.
+//
+// Fields:
+//   statistic: The test statistic (t, χ², F, D or z, by the test).
+//   df: Its degrees of freedom (0 when it has none).
+//   df2: The second degrees of freedom of an F test (0 otherwise).
+//   pValue: The chance of a statistic at least this extreme if the null
+//           hypothesis (no difference, no effect) were true. Small values
+//           are evidence against it.
+public struct TestResult {
+    statistic: Float
+    df: Float = 0.0
+    df2: Float = 0.0
+    pValue: Float
+
+    // Whether the test rejects the null hypothesis at significance level
+    // `alpha` (0.05 by default): whether the p-value is below it.
+    fn rejects(alpha: Float = 0.05) -> Bool {
+        pValue < alpha
+    }
+}
+
+// The mean of xs, for where a parameter called `mean` hides `mean`.
+fn average(_ xs: [Float]) -> Float {
+    mean(xs)
+}
+
+// The p-value of a t statistic.
+fn tPValue(_ t: Float, _ df: Float, _ alternative: Alternative) -> Float {
+    let d = StudentT(df: df)
+    match alternative {
+        .twoSided -> min(1.0, 2.0 * d.survival(abs(t)))
+        .less -> d.cdf(t)
+        .greater -> d.survival(t)
+    }
+}
+
+// The one-sample t test: is the mean of `xs` different from `mean`?
+//
+// Example:
+//   // Is the average concrete strength (MPa) below the specified 28?
+//   let r = stats.tTest([27.1, 28.3, 26.4, 27.8, 26.9, 27.5], mean: 28.0, alternative: .less)
+//   print(r.rejects())   // true
+public fn tTest(_ xs: [Float], mean: Float = 0.0, alternative: Alternative = .twoSided) -> TestResult {
+    let n = Float(xs.count)
+    let t = (average(xs) - mean) / (sd(xs) / sqrt(n))
+    TestResult(statistic: t, df: n - 1.0, pValue: tPValue(t, n - 1.0, alternative))
+}
+
+// The two-sample t test: do `a` and `b` have different means? By default
+// Welch's test, which doesn't assume the two have the same variance;
+// `equalVariances: true` gives Student's pooled test.
+//
+// The alternative is about mean(a) - mean(b): `.greater` asks whether a's
+// mean is larger.
+public fn tTest2(_ a: [Float], _ b: [Float], equalVariances: Bool = false, alternative: Alternative = .twoSided) -> TestResult {
+    let na = Float(a.count)
+    let nb = Float(b.count)
+    let va = variance(a)
+    let vb = variance(b)
+    let difference = mean(a) - mean(b)
+    if equalVariances {
+        let df = na + nb - 2.0
+        let pooled = ((na - 1.0) * va + (nb - 1.0) * vb) / df
+        let t = difference / sqrt(pooled * (1.0 / na + 1.0 / nb))
+        return TestResult(statistic: t, df: df, pValue: tPValue(t, df, alternative))
+    }
+    let ea = va / na
+    let eb = vb / nb
+    let t = difference / sqrt(ea + eb)
+    let df = (ea + eb) * (ea + eb) / (ea * ea / (na - 1.0) + eb * eb / (nb - 1.0))
+    TestResult(statistic: t, df: df, pValue: tPValue(t, df, alternative))
+}
+
+// The paired t test: for two measurements of the same things (before and
+// after, two instruments on the same samples), is the mean difference
+// a[i] - b[i] different from zero?
+public fn pairedTTest(_ a: [Float], _ b: [Float], alternative: Alternative = .twoSided) -> TestResult {
+    if a.count != b.count {
+        return TestResult(statistic: nan, pValue: nan)
+    }
+    var differences: [Float] = []
+    for i in 0..a.count {
+        differences.append(a[i] - b[i])
+    }
+    tTest(differences, mean: 0.0, alternative: alternative)
+}
+
+// A confidence interval for the mean of the population `xs` came from,
+// by the t distribution.
+//
+// Example:
+//   let ci = stats.meanInterval([9.8, 10.2, 10.1, 9.9, 10.4], confidence: 0.95)
+//   print("{ci.low} to {ci.high}")
+public fn meanInterval(_ xs: [Float], confidence: Float = 0.95) -> Interval {
+    let m = mean(xs)
+    let half = tCritical(confidence, Float(xs.count - 1)) * standardError(xs)
+    Interval(low: m - half, high: m + half)
+}
+
+// Pearson's chi-squared test: do the observed counts fit the expected
+// ones?
+//
+// Parameters:
+//   observed: The count in each category.
+//   expected: The count each category should have: as many as observed.
+//             If they add up to a different total, they are scaled to the
+//             observed total.
+//   estimated: How many parameters of the expected distribution were
+//              estimated from the same data (each takes one degree of
+//              freedom).
+//
+// Example:
+//   // Is the die fair?
+//   let r = stats.chiSquareTest(observed: [8.0, 9.0, 19.0, 6.0, 8.0, 10.0], expected: [10.0, 10.0, 10.0, 10.0, 10.0, 10.0])
+//   print(r.pValue)
+public fn chiSquareTest(observed: [Float], expected: [Float], estimated: Int = 0) -> TestResult {
+    if observed.count != expected.count || observed.count < 2 {
+        return TestResult(statistic: nan, pValue: nan)
+    }
+    let scale = observed.sum() / expected.sum()
+    var chi = 0.0
+    for i in 0..observed.count {
+        let e = expected[i] * scale
+        chi += (observed[i] - e) * (observed[i] - e) / e
+    }
+    let df = Float(observed.count - 1 - estimated)
+    TestResult(statistic: chi, df: df, pValue: ChiSquared(df: df).survival(chi))
+}
+
+// The chi-squared test of independence: in a table of counts (rows of
+// one grouping, columns of another), are the two groupings related?
+public fn independenceTest(_ table: [[Float]]) -> TestResult {
+    let rows = table.count
+    if rows < 2 || table[0].count < 2 {
+        return TestResult(statistic: nan, pValue: nan)
+    }
+    let columns = table[0].count
+    var rowTotals: [Float] = []
+    var columnTotals: [Float] = []
+    for _ in 0..columns {
+        columnTotals.append(0.0)
+    }
+    var total = 0.0
+    for row in table {
+        rowTotals.append(row.sum())
+        for j in 0..columns {
+            columnTotals[j] += row[j]
+        }
+        total += row.sum()
+    }
+    var chi = 0.0
+    for i in 0..rows {
+        for j in 0..columns {
+            let e = rowTotals[i] * columnTotals[j] / total
+            chi += (table[i][j] - e) * (table[i][j] - e) / e
+        }
+    }
+    let df = Float((rows - 1) * (columns - 1))
+    TestResult(statistic: chi, df: df, pValue: ChiSquared(df: df).survival(chi))
+}
+
+// One-way analysis of variance: do several groups have different means?
+// The statistic is F, with `df` between the groups and `df2` within them.
+//
+// Example:
+//   let r = stats.anova([[18.0, 20.0, 19.0], [24.0, 25.0, 23.0], [19.0, 21.0, 20.0]])
+//   print(r.rejects())   // true: the second group differs
+public fn anova(_ groups: [[Float]]) -> TestResult {
+    let k = groups.count
+    var all: [Float] = []
+    for g in groups {
+        all.appendAll(g)
+    }
+    let n = all.count
+    if k < 2 || n <= k {
+        return TestResult(statistic: nan, pValue: nan)
+    }
+    let grand = mean(all)
+    var between = 0.0
+    var within = 0.0
+    for g in groups {
+        let m = mean(g)
+        between += Float(g.count) * (m - grand) * (m - grand)
+        within += squares(g, m)
+    }
+    let df1 = Float(k - 1)
+    let df2 = Float(n - k)
+    let f = (between / df1) / (within / df2)
+    TestResult(statistic: f, df: df1, df2: df2, pValue: FisherF(df1: df1, df2: df2).survival(f))
+}
+
+// Whether Pearson's correlation between x and y is different from zero:
+// t = r √((n - 2) / (1 - r²)) with n - 2 degrees of freedom.
+public fn correlationTest(_ x: [Float], _ y: [Float], alternative: Alternative = .twoSided) -> TestResult {
+    let r = correlation(x, y)
+    let df = Float(x.count - 2)
+    let t = r * sqrt(df / max(0.0, 1.0 - r * r))
+    TestResult(statistic: t, df: df, pValue: tPValue(t, df, alternative))
+}
+
+// The Kolmogorov–Smirnov test: could `xs` have come from the distribution
+// `d`? The statistic D is the largest gap between the data's cumulative
+// share and d's cdf. The p-value is Kolmogorov's limit with Stephens'
+// correction for the sample size, good to about two digits from 5 values
+// on.
+//
+// When d's parameters were fitted to the same data, the p-value is too
+// large (the test is too lenient): compare D between distributions
+// instead, or use it as a rough check.
+//
+// Example:
+//   let peaks = [1.2, 0.8, 2.5, 1.9, 1.1, 3.4, 1.6]
+//   let r = stats.ksTest(peaks, stats.fitGumbel(peaks))
+//   print("D = {r.statistic}")
+public fn ksTest(_ xs: [Float], _ d: Distribution) -> TestResult {
+    let n = xs.count
+    if n == 0 {
+        return TestResult(statistic: nan, pValue: nan)
+    }
+    let sorted = xs.sorted()
+    let nf = Float(n)
+    var gap = 0.0
+    for i in 0..n {
+        let f = d.cdf(sorted[i])
+        gap = max(gap, max(Float(i + 1) / nf - f, f - Float(i) / nf))
+    }
+    let root = sqrt(nf)
+    let lambda = (root + 0.12 + 0.11 / root) * gap
+    TestResult(statistic: gap, pValue: kolmogorov(lambda))
+}
+
+// The chance that Kolmogorov's statistic is above λ:
+// 2 Σ (-1)^(j-1) e^(-2 j² λ²).
+fn kolmogorov(_ lambda: Float) -> Float {
+    if lambda < 0.2 {
+        return 1.0
+    }
+    var sum = 0.0
+    var sign = 1.0
+    for j in 1..101 {
+        let term = exp(-2.0 * Float(j * j) * lambda * lambda)
+        sum += sign * term
+        sign = -sign
+        if term < 1e-17 {
+            break
+        }
+    }
+    max(0.0, min(1.0, 2.0 * sum))
+}

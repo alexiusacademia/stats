@@ -1,0 +1,229 @@
+# stats
+
+Statistics for [Tessel](https://tessel-lang.syncster.dev) programs:
+
+- describing data
+- the common probability distributions
+- regression with standard errors and intervals
+- hypothesis tests
+- flood frequency analysis
+
+It is checked against SciPy and NumPy, or against 40-digit arithmetic where
+SciPy itself is off in the last digits.
+
+```tessel
+import stats
+
+fn main() {
+    // Yearly peak discharges (m³/s).
+    let peaks = [320.0, 410.0, 280.0, 515.0, 390.0, 610.0, 350.0, 450.0, 295.0, 480.0, 365.0, 540.0]
+    let gumbel = stats.fitGumbel(peaks)
+    let lp3 = stats.fitLogPearsonIII(peaks)
+    print("100-year flood: Gumbel {stats.returnLevel(gumbel, period: 100.0)}, log-Pearson III {stats.returnLevel(lp3, period: 100.0)}")
+    print("600 m³/s comes once in {stats.returnPeriod(lp3, 600.0)} years")
+}
+```
+
+```text
+100-year flood: Gumbel 742.0564353412894, log-Pearson III 731.1019425493951
+600 m³/s comes once in 17.002872165254903 years
+```
+
+## Using it
+
+Add it to a project (Tessel 0.25 or later):
+
+```sh
+tessel add stats
+```
+
+then `import stats` and call its functions as `stats.mean(…)`. Functions
+that need more data than they're given return `NaN` instead of stopping
+the program. For example, an empty list has no mean, and one value has no
+sample variance.
+
+## Describing data
+
+| Function | |
+|---|---|
+| `mean(xs)`, `median(xs)` | The average and the middle value. |
+| `weightedMean(xs, weights:)`, `geometricMean(xs)`, `harmonicMean(xs)` | Other averages. |
+| `variance(xs)`, `sd(xs)` | The sample variance and standard deviation (divided by n - 1). Add `population: true` to divide by n. |
+| `standardError(xs)`, `coefficientOfVariation(xs)` | sd / √n, and sd / mean. |
+| `skewness(xs)`, `kurtosis(xs)` | The adjusted sample skew and excess kurtosis, as Excel's SKEW and KURT and Bulletin 17 compute them. |
+| `quantile(xs, p)`, `quantiles(xs, ps)`, `iqr(xs)` | Quantiles by linear interpolation, the same as Excel's PERCENTILE.INC, R's type 7 and NumPy's default. |
+| `ranks(xs)`, `zScores(xs)` | Ranks (ties share the mean rank) and standard scores. |
+| `covariance(x, y)`, `correlation(x, y)`, `spearman(x, y)` | How two lists vary together. |
+| `describe(xs)` | A `Summary`: `count`, `mean`, `sd`, `min`, `q1`, `median`, `q3`, `max`, `skewness`, `kurtosis`. |
+| `lMoments(xs)` | `l1`, `l2`, `t3` (L-skewness), `t4` (L-kurtosis). |
+
+```tessel
+let s = stats.describe([3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0])
+print("{s.median}, {s.q3 - s.q1}")   // 3.5, 3.5
+```
+
+## Distributions
+
+Each distribution is a struct that holds its parameters. They all have:
+
+- `pdf(x)`: the density at x.
+- `cdf(x)`: the chance of a value at or below x.
+- `survival(x)`: the chance of a value above x, which stays accurate when it
+  is tiny.
+- `quantile(p)`: the inverse of `cdf`.
+- `mean`, `variance` and `sd`.
+
+| Distribution | Parameters |
+|---|---|
+| `Normal` | `mean` (0), `sd` (1) |
+| `LogNormal` | `mu`, `sigma`: the mean and sd of ln(x) |
+| `StudentT` | `df` |
+| `ChiSquared` | `df` |
+| `FisherF` | `df1`, `df2` |
+| `Gamma` | `shape`, `scale` (1) |
+| `Beta` | `a`, `b` |
+| `Exponential` | `rate` (1) |
+| `Uniform` | `low` (0), `high` (1) |
+| `Weibull` | `shape`, `scale` (1) |
+| `Gumbel` | `location`, `scale` |
+| `GEV` | `location`, `scale`, `shape`. The shape's sign follows Hosking: above 0 means an upper bound. |
+| `PearsonIII` | `mean`, `sd`, `skew` |
+| `LogPearsonIII` | `mu`, `sigma`, `skew` of log10(x). No `mean` or `variance`. |
+
+They all conform to the `Distribution` interface, so `sample(d, count:)`,
+`ksTest`, `returnLevel` and `returnPeriod` take any of them.
+
+```tessel
+print(stats.Normal().quantile(0.975))                   // 1.9599639845400558
+print(stats.StudentT(df: 10.0).quantile(0.975))         // 2.2281388519862757
+print(stats.Normal(mean: 100.0, sd: 15.0).cdf(130.0))   // 0.9772498680518208
+```
+
+`Poisson(rate:)` and `Binomial(trials:p:)` count events. Their
+`probability(k)`, `cdf(k)` and `survival(k)` take an `Int`, and
+`quantile(p)` returns one.
+
+```tessel
+// Storms average 2.5 a year: the chance of a year with none.
+print(stats.Poisson(rate: 2.5).probability(0))   // 0.0820849986238988
+```
+
+The special functions underneath are public too:
+
+- `logGamma`, `gamma` and `logBeta`
+- `gammaP` and `gammaQ` (regularized incomplete gamma)
+- `betaI` (regularized incomplete beta)
+- `erf` and `erfc`
+
+## Regression
+
+`linearFit(x:y:)` fits a straight line. It returns a `LinearFit` with:
+
+- `slope`, `intercept`, `r` and `rSquared`
+- the residual `standardError`
+- `slopeError` and `interceptError`
+- `predict(x)` and `slopePValue()`
+- 95% intervals by default: `slopeInterval()`, `interceptInterval()`,
+  `meanInterval(x)` (where the line is) and `predictionInterval(x)` (where
+  a new point will fall)
+
+```tessel
+let fit = stats.linearFit(x: [1.0, 2.0, 3.0, 4.0, 5.0], y: [2.0, 4.0, 5.0, 4.0, 5.0])
+print("y = {fit.intercept} + {fit.slope} x")   // y = 2.2 + 0.6 x
+let band = fit.predictionInterval(6.0, confidence: 0.9)
+```
+
+`regression(x:y:)` fits several variables at once. Each row of `x` is one
+observation. It solves by Householder QR, so nearly collinear data keeps
+its precision. The `Regression` it returns has:
+
+- `coefficients`, starting with the intercept
+- `standardErrors`, `tValues` and `pValues`
+- `rSquared` and `adjustedRSquared`
+- `fStatistic` and `fPValue`
+- `residuals` and `covariance`
+- `predict(row)` and `interval(i)`
+- `fitted`, which is false when there are fewer rows than coefficients or a
+  column depends on the others
+
+Add `intercept: false` to fit through the origin.
+
+`polynomialFit(x:y:degree:)` fits a curve, such as a rating curve. It
+returns `coefficients` c0, c1, …, `predict(x)` and the full `regression`.
+
+For y = a·e^(bx) or y = a·x^b, fit a line to the logarithms.
+
+## Hypothesis tests
+
+Each test returns a `TestResult` with `statistic`, `df`, `df2` (F tests
+only) and `pValue`. `rejects()` checks the p-value against 0.05, or pass
+your own level as `rejects(alpha: 0.01)`.
+
+| Function | Tests whether |
+|---|---|
+| `tTest(xs, mean:)` | The mean differs from a value. |
+| `tTest2(a, b)` | Two means differ (Welch). Add `equalVariances: true` for Student's pooled test. |
+| `pairedTTest(a, b)` | Paired measurements differ. |
+| `chiSquareTest(observed:expected:)` | Counts fit the expected counts. |
+| `independenceTest(table)` | A table's rows and columns are related. |
+| `anova(groups)` | Several group means differ (one-way). |
+| `correlationTest(x, y)` | A correlation differs from zero. |
+| `ksTest(xs, d)` | Data could come from a distribution: the Kolmogorov–Smirnov test. The p-value uses the large-sample limit with Stephens' correction, so it is good to about two digits. |
+
+The t tests and `correlationTest` take `alternative:`. It is `.twoSided` by
+default, or `.less` or `.greater`. `meanInterval(xs)` gives a confidence
+interval for the mean.
+
+```tessel
+// Is the average concrete strength (MPa) below the specified 28?
+let r = stats.tTest([27.1, 28.3, 26.4, 27.8, 26.9, 27.5], mean: 28.0, alternative: .less)
+print(r.pValue)      // 0.03038644285267626
+print(r.rejects())   // true
+```
+
+## Frequency analysis
+
+**Fitting a distribution:**
+- `fitNormal`, `fitLogNormal`, `fitGamma` and `fitExponential` use moments.
+- `fitGumbel` uses moments by default. Add `method: .lMoments` to fit by
+  L-moments instead.
+- `fitGEV` uses L-moments, with Hosking's approximation for the shape.
+- `fitPearsonIII` uses moments.
+- `fitLogPearsonIII` uses the moments of the log10 values, as in Bulletin
+  17B. Pass `skew:` to use a weighted skew instead of the sample's.
+
+**Reading values off a fitted distribution:**
+- `returnLevel(d, period: T)` is the T-year value.
+- `returnPeriod(d, value)` is the return period of a value.
+- `frequencyFactor(skew:period:)` is Pearson III's K: the T-year value is
+  mean + K × sd.
+- `gumbelFactor(period:)` is the same for the Gumbel distribution.
+
+**Plotting the data:** `plottingPositions(xs)` ranks the values from the
+largest, with each one's exceedance chance and return period. It uses
+Weibull's m / (n + 1) by default. Use `method:` for `.gringorten`,
+`.cunnane`, `.hazen` or `.blom`.
+
+```tessel
+print(stats.frequencyFactor(skew: 1.0, period: 100.0))   // 3.0225587574158084
+for p in stats.plottingPositions([320.0, 410.0, 280.0, 515.0]) {
+    print("{p.value}: {p.returnPeriod} years")
+}
+// 515.0: 5.0 years
+// 410.0: 2.5 years
+// 320.0: 1.6666666666666667 years
+// 280.0: 1.25 years
+```
+
+## Tests
+
+```sh
+tessel run tests
+```
+
+This checks every function against reference values and every example
+above.
+
+## License
+
+MIT

@@ -6,7 +6,7 @@ Statistics for [Tessel](https://tessel-lang.syncster.dev) programs:
 - the common probability distributions
 - regression with standard errors and intervals
 - hypothesis tests
-- flood frequency analysis
+- flood frequency analysis, including the full Bulletin 17B procedure
 
 It is checked against SciPy and NumPy, or against 40-digit arithmetic where
 SciPy itself is off in the last digits.
@@ -111,6 +111,7 @@ print(stats.Poisson(rate: 2.5).probability(0))   // 0.0820849986238988
 The special functions underneath are public too:
 
 - `logGamma`, `gamma` and `logBeta`
+- `digamma` and `trigamma`
 - `gammaP` and `gammaQ` (regularized incomplete gamma)
 - `betaI` (regularized incomplete beta)
 - `erf` and `erfc`
@@ -168,7 +169,7 @@ your own level as `rejects(alpha: 0.01)`.
 | `independenceTest(table)` | A table's rows and columns are related. |
 | `anova(groups)` | Several group means differ (one-way). |
 | `correlationTest(x, y)` | A correlation differs from zero. |
-| `ksTest(xs, d)` | Data could come from a distribution: the Kolmogorov–Smirnov test. The p-value uses the large-sample limit with Stephens' correction, so it is good to about two digits. |
+| `ksTest(xs, d)` | Data could come from a distribution: the Kolmogorov–Smirnov test. The p-value is exact up to 10000 values (Marsaglia, Tsang and Wang's method). |
 
 The t tests and `correlationTest` take `alternative:`. It is `.twoSided` by
 default, or `.less` or `.greater`. `meanInterval(xs)` gives a confidence
@@ -183,14 +184,19 @@ print(r.rejects())   // true
 
 ## Frequency analysis
 
-**Fitting a distribution:**
-- `fitNormal`, `fitLogNormal`, `fitGamma` and `fitExponential` use moments.
-- `fitGumbel` uses moments by default. Add `method: .lMoments` to fit by
-  L-moments instead.
-- `fitGEV` uses L-moments, with Hosking's approximation for the shape.
-- `fitPearsonIII` uses moments.
-- `fitLogPearsonIII` uses the moments of the log10 values, as in Bulletin
-  17B. Pass `skew:` to use a weighted skew instead of the sample's.
+**Fitting a distribution:** each `fit…` function takes a list of values
+and returns the distribution. Those with a `method:` can fit by
+`.moments`, `.lMoments` or `.maximumLikelihood`.
+
+| Function | Methods | Default |
+|---|---|---|
+| `fitNormal`, `fitLogNormal`, `fitExponential` | Moments | |
+| `fitGamma` | All three. L-moments uses Hosking's approximation for the shape. | Moments |
+| `fitGumbel` | All three | Moments |
+| `fitGEV` | All three. L-moments uses Hosking's approximation for the shape. Likelihood starts from the L-moment fit. | L-moments |
+| `fitWeibull` | All three | Likelihood |
+| `fitPearsonIII` | Moments | |
+| `fitLogPearsonIII` | Moments of the log10 values. Pass `skew:` to use your own skew instead of the sample's. | |
 
 **Reading values off a fitted distribution:**
 - `returnLevel(d, period: T)` is the T-year value.
@@ -214,6 +220,51 @@ for p in stats.plottingPositions([320.0, 410.0, 280.0, 515.0]) {
 // 320.0: 1.6666666666666667 years
 // 280.0: 1.25 years
 ```
+
+## Bulletin 17B
+
+`bulletin17B(peaks)` runs the procedure of US Bulletin 17B, "Guidelines
+for Determining Flood Flow Frequency" (1982). It fits log-Pearson III to
+yearly peaks, then:
+
+- **Zero flows:** leaves them out of the fit and adjusts the curve for them
+  by conditional probability (Appendix 5).
+- **Outliers:** finds them with the Grubbs–Beck test at the 10% level. It
+  tests for high outliers first when the skew is above 0.4, for low ones
+  first when it is below -0.4, and for both from the same statistics in
+  between. Low outliers are removed and adjusted for like zeros.
+- **Historic peaks:** pass `historicPeaks:` and `historicPeriod:` to weight
+  the systematic record by the historic period (Appendix 6). With a
+  historic period, high outliers are treated as historic peaks too.
+- **Weighted skew:** pass `generalizedSkew:` (and `generalizedSkewMSE:`,
+  0.302 for the bulletin's map) to weight it with the station skew by
+  their mean square errors (equation 6). The skew map itself isn't built
+  in, so read the value off Plate I or take it from a regional study.
+- **Confidence limits:** `confidenceLimits(period:)` uses Appendix 9's
+  approximation. Its `confidence:` is two-sided, so the default 0.90 gives
+  the bulletin's 5% and 95% curves.
+
+The `FloodFrequency` it returns has the final curve as `distribution`, and
+`flow(period:)`, `flowExceeded(p)` and `period(flow)` to read it. It also
+keeps every intermediate number, so you can check a hand calculation
+against it: the log statistics, station and weighted skews, outlier
+thresholds and outliers, the historic weight and the adjustment P̄.
+
+```tessel
+let peaks = [12400.0, 8600.0, 15300.0, 9900.0, 21000.0, 11200.0, 7300.0, 13800.0, 10100.0, 18200.0, 9400.0, 14100.0]
+let f = stats.bulletin17B(peaks, generalizedSkew: -0.1)
+print(f.flow(period: 100.0))                  // 25242.553244889383
+let ci = f.confidenceLimits(period: 100.0)
+print("{ci.low} to {ci.high}")                // 20013.904421449955 to 39178.81841381302
+```
+
+The outlier test's K values come from the usual formula for Table 4, which
+is within 0.001 of the table for records of 10 to 149 years. The tests
+check every step against a separate Python version built on SciPy, but
+not yet against the bulletin's own worked examples.
+
+The later Bulletin 17C (2019), with its expected moments algorithm and
+multiple Grubbs–Beck test, isn't included.
 
 ## Tests
 

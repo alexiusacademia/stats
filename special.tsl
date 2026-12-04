@@ -436,3 +436,83 @@ fn solveIncreasing(_ target: Float, low: Float, high: Float, guess: Float, _ f: 
     }
     x
 }
+
+// The digamma function ψ(x) = d/dx ln Γ(x).
+//
+// Example:
+//   print(stats.digamma(1.0))   // -0.5772156649015349 (-γ, 0.5772156649015329)
+public fn digamma(_ x: Float) -> Float {
+    if x.isNaN || (x <= 0.0 && floor(x) == x) {
+        return nan
+    }
+    if x < 0.0 {
+        // Reflection: ψ(1 - x) - ψ(x) = π cot(πx).
+        return digamma(1.0 - x) - pi / tan(pi * x)
+    }
+    var v = x
+    var result = 0.0
+    while v < 12.0 {
+        result -= 1.0 / v
+        v += 1.0
+    }
+    let f = 1.0 / (v * v)
+    result + log(v) - 0.5 / v - f * (1.0 / 12.0 - f * (1.0 / 120.0 - f * (1.0 / 252.0 - f * (1.0 / 240.0 - f * (1.0 / 132.0)))))
+}
+
+// The trigamma function ψ'(x), the derivative of `digamma`, for x > 0.
+public fn trigamma(_ x: Float) -> Float {
+    if x.isNaN || x <= 0.0 {
+        return nan
+    }
+    var v = x
+    var result = 0.0
+    while v < 12.0 {
+        result += 1.0 / (v * v)
+        v += 1.0
+    }
+    let f = 1.0 / (v * v)
+    result + 1.0 / v + f / 2.0 + f / v * (1.0 / 6.0 - f * (1.0 / 30.0 - f * (1.0 / 42.0 - f * (1.0 / 30.0 - f * 5.0 / 66.0))))
+}
+
+// A root of f between `low` and `high`, where f changes sign: the
+// Illinois variant of false position, which converges about as fast as
+// the secant method but never leaves the bracket.
+fn findRoot(_ low: Float, _ high: Float, _ f: fn(Float) -> Float) -> Float {
+    var a = low
+    var b = high
+    var fa = f(a)
+    var fb = f(b)
+    if fa == 0.0 {
+        return a
+    }
+    if fb == 0.0 {
+        return b
+    }
+    if (fa > 0.0) == (fb > 0.0) || fa.isNaN || fb.isNaN {
+        return nan
+    }
+    var side = 0
+    for _ in 0..300 {
+        let c = (a * fb - b * fa) / (fb - fa)
+        let fc = f(c)
+        if fc == 0.0 || abs(b - a) <= 4.0 * epsilon * max(abs(a), abs(b)) {
+            return c
+        }
+        if (fc > 0.0) == (fb > 0.0) {
+            b = c
+            fb = fc
+            if side == -1 {
+                fa /= 2.0
+            }
+            side = -1
+        } else {
+            a = c
+            fa = fc
+            if side == 1 {
+                fb /= 2.0
+            }
+            side = 1
+        }
+    }
+    (a + b) / 2.0
+}

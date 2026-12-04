@@ -219,9 +219,9 @@ public fn correlationTest(_ x: [Float], _ y: [Float], alternative: Alternative =
 
 // The Kolmogorov–Smirnov test: could `xs` have come from the distribution
 // `d`? The statistic D is the largest gap between the data's cumulative
-// share and d's cdf. The p-value is Kolmogorov's limit with Stephens'
-// correction for the sample size, good to about two digits from 5 values
-// on.
+// share and d's cdf. The p-value is exact (Marsaglia, Tsang and Wang's
+// method) up to 10000 values, and where it is tiny or the sample larger,
+// their limiting formula, which is good to several digits there.
 //
 // When d's parameters were fitted to the same data, the p-value is too
 // large (the test is too lenient): compare D between distributions
@@ -243,9 +243,115 @@ public fn ksTest(_ xs: [Float], _ d: Distribution) -> TestResult {
         let f = d.cdf(sorted[i])
         gap = max(gap, max(Float(i + 1) / nf - f, f - Float(i) / nf))
     }
-    let root = sqrt(nf)
-    let lambda = (root + 0.12 + 0.11 / root) * gap
-    TestResult(statistic: gap, pValue: kolmogorov(lambda))
+    TestResult(statistic: gap, pValue: max(0.0, min(1.0, 1.0 - kolmogorovSmirnov(n, gap))))
+}
+
+// The chance that the one-sample statistic D of n values is below d
+// (Marsaglia, Tsang and Wang, 2003, "Evaluating Kolmogorov's
+// distribution").
+fn kolmogorovSmirnov(_ n: Int, _ d: Float) -> Float {
+    let nf = Float(n)
+    if d <= 0.0 {
+        return 0.0
+    }
+    if d >= 1.0 {
+        return 1.0
+    }
+    let s = d * d * nf
+    if s > 7.24 || (s > 3.76 && n > 99) || n > 10000 {
+        if n > 10000 && s <= 3.76 {
+            let root = sqrt(nf)
+            return 1.0 - kolmogorov((root + 0.12 + 0.11 / root) * d)
+        }
+        return 1.0 - 2.0 * exp(-(2.000071 + 0.331 / sqrt(nf) + 1.409 / nf) * s)
+    }
+    let k = Int(floor(nf * d)) + 1
+    let m = 2 * k - 1
+    let h = Float(k) - nf * d
+    var matrix: [[Float]] = []
+    for i in 0..m {
+        var row: [Float] = []
+        for j in 0..m {
+            row.append(if i - j + 1 >= 0 { 1.0 } else { 0.0 })
+        }
+        matrix.append(row)
+    }
+    for i in 0..m {
+        matrix[i][0] -= pow(h, Float(i + 1))
+        matrix[m - 1][i] -= pow(h, Float(m - i))
+    }
+    if 2.0 * h - 1.0 > 0.0 {
+        matrix[m - 1][0] += pow(2.0 * h - 1.0, Float(m))
+    }
+    for i in 0..m {
+        for j in 0..m {
+            if i - j + 1 > 0 {
+                for g in 1..(i - j + 2) {
+                    matrix[i][j] /= Float(g)
+                }
+            }
+        }
+    }
+    let power = matrixPower(matrix, n)
+    var value = power.matrix[k - 1][k - 1]
+    var exponent = power.exponent
+    for i in 1..(n + 1) {
+        value = value * Float(i) / nf
+        if value < 1e-140 {
+            value *= 1e140
+            exponent -= 140
+        }
+    }
+    value * pow(10.0, Float(exponent))
+}
+
+// A matrix raised to a power, as matrix × 10^exponent so it can't overflow.
+struct ScaledMatrix {
+    matrix: [[Float]]
+    exponent: Int
+}
+
+fn multiply(_ a: [[Float]], _ b: [[Float]]) -> [[Float]] {
+    let m = a.count
+    var c: [[Float]] = []
+    for i in 0..m {
+        var row: [Float] = []
+        for _ in 0..m {
+            row.append(0.0)
+        }
+        for k in 0..m {
+            let aik = a[i][k]
+            if aik != 0.0 {
+                for j in 0..m {
+                    row[j] += aik * b[k][j]
+                }
+            }
+        }
+        c.append(row)
+    }
+    c
+}
+
+fn matrixPower(_ a: [[Float]], _ n: Int) -> ScaledMatrix {
+    let m = a.count
+    if n == 1 {
+        return ScaledMatrix(matrix: a, exponent: 0)
+    }
+    let half = matrixPower(a, n / 2)
+    var result = multiply(half.matrix, half.matrix)
+    var exponent = 2 * half.exponent
+    if n % 2 == 1 {
+        result = multiply(a, result)
+    }
+    if result[m / 2][m / 2] > 1e140 {
+        for i in 0..m {
+            for j in 0..m {
+                result[i][j] *= 1e-140
+            }
+        }
+        exponent += 140
+    }
+    ScaledMatrix(matrix: result, exponent: exponent)
 }
 
 // The chance that Kolmogorov's statistic is above λ:

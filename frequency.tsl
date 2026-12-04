@@ -14,6 +14,9 @@ public enum FitMethod {
     moments
     // Match the sample's L-moments, which a few outliers sway less.
     lMoments
+    // The parameters that make the data most likely: the most precise for
+    // large samples, though not always for short records.
+    maximumLikelihood
 }
 
 // The normal distribution with the sample's mean and standard deviation.
@@ -28,11 +31,48 @@ public fn fitLogNormal(_ xs: [Float]) -> LogNormal {
     LogNormal(mu: mean(logs), sigma: sd(logs))
 }
 
-// The gamma distribution with the sample's mean and variance.
-public fn fitGamma(_ xs: [Float]) -> Gamma {
+// The gamma distribution fitted to a sample (every value above zero): by
+// moments (the default), by L-moments (Hosking's approximation, good to
+// about 5e-5 in the shape) or by maximum likelihood.
+public fn fitGamma(_ xs: [Float], method: FitMethod = .moments) -> Gamma {
     let m = mean(xs)
-    let v = variance(xs)
-    Gamma(shape: m * m / v, scale: v / m)
+    match method {
+        .moments -> {
+            let v = variance(xs)
+            Gamma(shape: m * m / v, scale: v / m)
+        }
+        .lMoments -> {
+            let l = lMoments(xs)
+            let t = l.l2 / l.l1
+            var shape = 0.0
+            if t < 0.5 {
+                let z = pi * t * t
+                shape = (1.0 - 0.3080 * z) / (z - 0.05812 * z * z + 0.01765 * z * z * z)
+            } else {
+                let z = 1.0 - t
+                shape = (0.7213 * z - 0.5947 * z * z) / (1.0 - 2.1817 * z + 1.2113 * z * z)
+            }
+            Gamma(shape: shape, scale: l.l1 / shape)
+        }
+        .maximumLikelihood -> {
+            // The shape k solves ln k - ψ(k) = ln(mean) - mean(ln x).
+            let target = log(m) - mean(xs.map { x in log(x) })
+            var k = (3.0 - target + sqrt((target - 3.0) * (target - 3.0) + 24.0 * target)) / (12.0 * target)
+            for _ in 0..100 {
+                let step = (log(k) - digamma(k) - target) / (1.0 / k - trigamma(k))
+                var next = k - step
+                if next <= 0.0 {
+                    next = k / 2.0
+                }
+                let done = abs(next - k) <= 1e-15 * k
+                k = next
+                if done {
+                    break
+                }
+            }
+            Gamma(shape: k, scale: m / k)
+        }
+    }
 }
 
 // The exponential distribution with the sample's mean.
@@ -41,13 +81,13 @@ public fn fitExponential(_ xs: [Float]) -> Exponential {
 }
 
 // The Gumbel distribution fitted to a sample: by moments (the classic
-// method in hydrology texts: scale = √6 sd / π, location = mean - γ scale)
-// or by L-moments.
+// method in hydrology texts: scale = √6 sd / π, location = mean - γ scale),
+// by L-moments or by maximum likelihood.
 //
 // Example:
 //   let peaks = [320.0, 410.0, 280.0, 515.0, 390.0, 610.0, 350.0, 450.0]
 //   let g = stats.fitGumbel(peaks)
-//   print(stats.returnLevel(g, period: 100.0))
+//   print(stats.returnLevel(g, period: 100.0))   // 753.811879511295
 public fn fitGumbel(_ xs: [Float], method: FitMethod = .moments) -> Gumbel {
     match method {
         .moments -> {
@@ -59,23 +99,261 @@ public fn fitGumbel(_ xs: [Float], method: FitMethod = .moments) -> Gumbel {
             let scale = l.l2 / log(2.0)
             Gumbel(location: l.l1 - eulerGamma * scale, scale: scale)
         }
+        .maximumLikelihood -> {
+            // The scale α solves α = mean - Σ x e^(-x/α) / Σ e^(-x/α);
+            // values are measured from the smallest so e^(-x/α) can't
+            // overflow.
+            let low = xs.min() ?? 0.0
+            let m = mean(xs)
+            let start = sqrt(6.0) * sd(xs) / pi
+            let equation: fn(Float) -> Float = { a in
+                var weights = 0.0
+                var weighted = 0.0
+                for x in xs {
+                    let w = exp(-(x - low) / a)
+                    weights += w
+                    weighted += x * w
+                }
+                m - weighted / weights - a
+            }
+            var lo = start
+            var hi = start
+            while equation(lo) < 0.0 && lo > 1e-300 {
+                lo /= 2.0
+            }
+            while equation(hi) > 0.0 && hi < 1e300 {
+                hi *= 2.0
+            }
+            let scale = findRoot(lo, hi, equation)
+            var weights = 0.0
+            for x in xs {
+                weights += exp(-(x - low) / scale)
+            }
+            Gumbel(location: low - scale * log(weights / Float(xs.count)), scale: scale)
+        }
     }
 }
 
-// The generalized extreme value distribution fitted by L-moments, with
-// Hosking's approximation for the shape (good to 9e-4 for L-skewness from
-// -0.5 to 0.5). Needs at least 4 values; 20 or more give a usable shape.
-public fn fitGEV(_ xs: [Float]) -> GEV {
+// The generalized extreme value distribution fitted to a sample: by
+// L-moments (the default, with Hosking's approximation for the shape,
+// good to 9e-4 for L-skewness from -0.5 to 0.5), by moments (the shape
+// that matches the sample's skew, which must be above -2) or by maximum
+// likelihood (Nelder–Mead from the L-moment fit). Needs at least 4
+// values; 20 or more give a usable shape.
+public fn fitGEV(_ xs: [Float], method: FitMethod = .lMoments) -> GEV {
     let l = lMoments(xs)
     let c = 2.0 / (3.0 + l.t3) - log(2.0) / log(3.0)
     let k = 7.8590 * c + 2.9554 * c * c
+    var start = GEV(location: 0.0, scale: 0.0, shape: 0.0)
     if abs(k) < 1e-9 {
         let scale = l.l2 / log(2.0)
-        return GEV(location: l.l1 - eulerGamma * scale, scale: scale, shape: 0.0)
+        start = GEV(location: l.l1 - eulerGamma * scale, scale: scale, shape: 0.0)
+    } else {
+        let g = gamma(1.0 + k)
+        let scale = l.l2 * k / ((1.0 - pow(2.0, -k)) * g)
+        start = GEV(location: l.l1 - scale * (1.0 - g) / k, scale: scale, shape: k)
     }
-    let g = gamma(1.0 + k)
-    let scale = l.l2 * k / ((1.0 - pow(2.0, -k)) * g)
-    GEV(location: l.l1 - scale * (1.0 - g) / k, scale: scale, shape: k)
+    match method {
+        .lMoments -> start
+        .moments -> gevByMoments(mean(xs), sd(xs), skewness(xs))
+        .maximumLikelihood -> {
+            let negative: fn([Float]) -> Float = { p in -gevLogLikelihood(xs, p[0], exp(p[1]), p[2]) }
+            var best = [start.location, log(start.scale), start.shape]
+            // Three rounds, each starting afresh from the last one's
+            // answer, which catches a simplex that collapsed early.
+            for _ in 0..3 {
+                best = nelderMead(best, steps: [0.1 * start.scale, 0.1, 0.05], negative)
+            }
+            GEV(location: best[0], scale: exp(best[1]), shape: best[2])
+        }
+    }
+}
+
+// The skew of a GEV distribution with shape κ (above -1/3).
+fn gevSkew(_ k: Float) -> Float {
+    if abs(k) < 1e-6 {
+        return 1.1395470994046486
+    }
+    let g1 = gamma(1.0 + k)
+    let g2 = gamma(1.0 + 2.0 * k)
+    let g3 = gamma(1.0 + 3.0 * k)
+    let s = (-g3 + 3.0 * g1 * g2 - 2.0 * g1 * g1 * g1) / pow(g2 - g1 * g1, 1.5)
+    if k > 0.0 { s } else { -s }
+}
+
+// The GEV distribution with a given mean, standard deviation and skew.
+fn gevByMoments(_ m: Float, _ s: Float, _ g: Float) -> GEV {
+    let k = findRoot(-1.0 / 3.0 + 1e-9, 20.0) { k in gevSkew(k) - g }
+    if k.isNaN {
+        return GEV(location: nan, scale: nan, shape: nan)
+    }
+    if abs(k) < 1e-6 {
+        let scale = sqrt(6.0) * s / pi
+        return GEV(location: m - eulerGamma * scale, scale: scale, shape: 0.0)
+    }
+    let g1 = gamma(1.0 + k)
+    let scale = s * abs(k) / sqrt(gamma(1.0 + 2.0 * k) - g1 * g1)
+    GEV(location: m - scale * (1.0 - g1) / k, scale: scale, shape: k)
+}
+
+// The log-likelihood of a sample under GEV(ξ, α, κ): -infinity when a
+// value lies outside the distribution's range.
+fn gevLogLikelihood(_ xs: [Float], _ location: Float, _ scale: Float, _ shape: Float) -> Float {
+    var sum = 0.0
+    for x in xs {
+        let z = (x - location) / scale
+        if abs(shape) < 1e-9 {
+            sum += -log(scale) - z - exp(-z)
+        } else {
+            let y = 1.0 - shape * z
+            if y <= 0.0 {
+                return -infinity
+            }
+            let ly = log(y)
+            sum += -log(scale) + (1.0 / shape - 1.0) * ly - exp(ly / shape)
+        }
+    }
+    sum
+}
+
+// The point where f is smallest, by the Nelder–Mead simplex method, from
+// `start` with a first simplex `steps` wide in each direction.
+fn nelderMead(_ start: [Float], steps: [Float], _ f: fn([Float]) -> Float) -> [Float] {
+    let n = start.count
+    var points: [[Float]] = [start]
+    for i in 0..n {
+        var p = start
+        p[i] += steps[i]
+        points.append(p)
+    }
+    var values = points.map { p in f(p) }
+    for _ in 0..(5000 * n) {
+        // Order the points from best to worst.
+        var order: [Int] = []
+        for i in 0..(n + 1) {
+            order.append(i)
+        }
+        order = order.sorted { a, b in values[a] < values[b] || (values[b].isNaN && !values[a].isNaN) }
+        points = order.map { i in points[i] }
+        values = order.map { i in values[i] }
+        var size = 0.0
+        for i in 1..(n + 1) {
+            for j in 0..n {
+                size = max(size, abs(points[i][j] - points[0][j]) / max(1.0, abs(points[0][j])))
+            }
+        }
+        if size < 1e-13 && abs(values[n] - values[0]) <= 1e-15 * max(1.0, abs(values[0])) {
+            break
+        }
+        var centre: [Float] = []
+        for j in 0..n {
+            var c = 0.0
+            for i in 0..n {
+                c += points[i][j]
+            }
+            centre.append(c / Float(n))
+        }
+        let worst = points[n]
+        let along: fn(Float) -> [Float] = { t in
+            var p: [Float] = []
+            for j in 0..n {
+                p.append(centre[j] + t * (worst[j] - centre[j]))
+            }
+            p
+        }
+        let reflected = along(-1.0)
+        let fr = f(reflected)
+        if fr < values[0] {
+            let expanded = along(-2.0)
+            let fe = f(expanded)
+            if fe < fr {
+                points[n] = expanded
+                values[n] = fe
+            } else {
+                points[n] = reflected
+                values[n] = fr
+            }
+        } else if fr < values[n - 1] {
+            points[n] = reflected
+            values[n] = fr
+        } else {
+            let t = if fr < values[n] { -0.5 } else { 0.5 }
+            let contracted = along(t)
+            let fc = f(contracted)
+            if fc < min(fr, values[n]) {
+                points[n] = contracted
+                values[n] = fc
+            } else {
+                // Shrink towards the best point.
+                for i in 1..(n + 1) {
+                    for j in 0..n {
+                        points[i][j] = points[0][j] + 0.5 * (points[i][j] - points[0][j])
+                    }
+                    values[i] = f(points[i])
+                }
+            }
+        }
+    }
+    var best = 0
+    for i in 1..(n + 1) {
+        if values[i] < values[best] {
+            best = i
+        }
+    }
+    points[best]
+}
+
+// The Weibull distribution fitted to a sample (every value above zero):
+// by maximum likelihood (the default), by moments (the shape that matches
+// the coefficient of variation) or by L-moments.
+public fn fitWeibull(_ xs: [Float], method: FitMethod = .maximumLikelihood) -> Weibull {
+    match method {
+        .moments -> {
+            let cv = sd(xs) / mean(xs)
+            let shape = findRoot(0.02, 1000.0) { k in
+                let g1 = gamma(1.0 + 1.0 / k)
+                sqrt(gamma(1.0 + 2.0 / k) - g1 * g1) / g1 - cv
+            }
+            Weibull(shape: shape, scale: mean(xs) / gamma(1.0 + 1.0 / shape))
+        }
+        .lMoments -> {
+            let l = lMoments(xs)
+            let shape = -log(2.0) / log(1.0 - l.l2 / l.l1)
+            Weibull(shape: shape, scale: l.l1 / gamma(1.0 + 1.0 / shape))
+        }
+        .maximumLikelihood -> {
+            // The shape k solves Σ xᵏ ln x / Σ xᵏ - 1/k - mean(ln x) = 0,
+            // with x measured against the largest so xᵏ can't overflow.
+            let top = xs.max() ?? 1.0
+            let scaled = xs.map { x in x / top }
+            let logs = scaled.map { x in log(x) }
+            let meanLog = mean(logs)
+            let equation: fn(Float) -> Float = { k in
+                var s0 = 0.0
+                var s1 = 0.0
+                for i in 0..scaled.count {
+                    let p = pow(scaled[i], k)
+                    s0 += p
+                    s1 += p * logs[i]
+                }
+                s1 / s0 - 1.0 / k - meanLog
+            }
+            var lo = 0.5
+            var hi = 2.0
+            while equation(lo) > 0.0 && lo > 1e-6 {
+                lo /= 2.0
+            }
+            while equation(hi) < 0.0 && hi < 1e6 {
+                hi *= 2.0
+            }
+            let shape = findRoot(lo, hi, equation)
+            var s0 = 0.0
+            for x in scaled {
+                s0 += pow(x, shape)
+            }
+            Weibull(shape: shape, scale: top * pow(s0 / Float(xs.count), 1.0 / shape))
+        }
+    }
 }
 
 // The Pearson type III distribution with the sample's mean, standard
@@ -86,7 +364,8 @@ public fn fitPearsonIII(_ xs: [Float]) -> PearsonIII {
 
 // The log-Pearson type III distribution fitted by the moments of the
 // base-10 logarithms, as in US Bulletin 17B. Every value must be above
-// zero.
+// zero. For the bulletin's full procedure (outliers, zero flows, historic
+// peaks, weighted skew and confidence limits), use `bulletin17B`.
 //
 // Parameters:
 //   xs: The yearly peaks.

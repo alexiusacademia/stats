@@ -1,0 +1,290 @@
+// stats: flood frequency by US Bulletin 17B ("Guidelines for Determining
+// Flood Flow Frequency", 1982). The log-Pearson type III distribution
+// fitted to yearly peaks, with the bulletin's handling of zero flows,
+// low and high outliers (the Grubbs–Beck test), historic peaks, a
+// generalized (regional) skew and confidence limits.
+//
+// The generalized skew comes from the bulletin's map (Plate I) or a
+// regional study: it isn't built in, so pass it as `generalizedSkew`.
+//
+// Author: Alexius Academia
+// Date: 2026-12-04
+
+// The result of a Bulletin 17B analysis. `stats.bulletin17B(…)` makes one.
+//
+// Fields:
+//   distribution: The final frequency curve: log-Pearson III with the
+//                 weighted skew (and, after zeros or low outliers, the
+//                 synthetic statistics of the conditional probability
+//                 adjustment). `flow(period:)` reads it.
+//   mean, sd, skew: The statistics of the log10 peaks the curve is
+//                   computed from, after outliers and historic peaks were
+//                   taken in (and before the skew was weighted).
+//   stationSkew: The skew of the log10 peaks of the station's own record
+//                (after outliers and historic peaks).
+//   weightedSkew: The skew used: the station skew weighted with
+//                 `generalizedSkew` by their mean square errors, or the
+//                 station skew when no generalized skew was given.
+//   stationSkewMSE: The mean square error of the station skew.
+//   recordLength: The years the analysis covers: the historic period when
+//                 there is one, otherwise the systematic record (zeros
+//                 included).
+//   systematicCount: The peaks of the systematic record, zeros included.
+//   zeroCount: How many systematic peaks were zero (no flow).
+//   lowOutliers: The peaks the low outlier test removed.
+//   highOutliers: The peaks above the high outlier threshold.
+//   lowThreshold, highThreshold: The outlier thresholds, as flows.
+//   historicWeight: The weight W of each systematic peak when there are
+//                   historic peaks (1 otherwise).
+//   adjustment: The conditional probability adjustment P̄: the share of
+//               years whose peak is in the fitted sample (1 when nothing
+//               was removed).
+public struct FloodFrequency {
+    distribution: LogPearsonIII
+    mean: Float
+    sd: Float
+    skew: Float
+    stationSkew: Float
+    weightedSkew: Float
+    stationSkewMSE: Float
+    recordLength: Int
+    systematicCount: Int
+    zeroCount: Int
+    lowOutliers: [Float]
+    highOutliers: [Float]
+    lowThreshold: Float
+    highThreshold: Float
+    historicWeight: Float
+    adjustment: Float
+
+    // The flow with return period `period` in years.
+    fn flow(period: Float) -> Float {
+        distribution.quantile(1.0 - 1.0 / period)
+    }
+
+    // The flow exceeded with chance `exceedance` in any year:
+    // `flowExceeded(0.01)` is the 100-year flow.
+    fn flowExceeded(_ exceedance: Float) -> Float {
+        distribution.quantile(1.0 - exceedance)
+    }
+
+    // The return period of a flow, in years.
+    fn period(_ flow: Float) -> Float {
+        1.0 / distribution.survival(flow)
+    }
+
+    // Confidence limits for the T-year flow by the bulletin's Appendix 9
+    // (a noncentral t approximation, with the curve's skew). `confidence`
+    // is the two-sided level: 0.90 gives the bulletin's 5% and 95% limits.
+    fn confidenceLimits(period: Float, confidence: Float = 0.90) -> Interval {
+        let z = normalQuantile(1.0 - (1.0 - confidence) / 2.0)
+        let n = Float(recordLength)
+        let k = PearsonIII(mean: 0.0, sd: 1.0, skew: distribution.skew).quantile(1.0 - 1.0 / period)
+        let a = 1.0 - z * z / (2.0 * (n - 1.0))
+        let b = k * k - z * z / n
+        let root = sqrt(k * k - a * b)
+        let upper = (k + root) / a
+        let lower = (k - root) / a
+        Interval(low: pow(10.0, distribution.mu + lower * distribution.sigma), high: pow(10.0, distribution.mu + upper * distribution.sigma))
+    }
+}
+
+// The Grubbs–Beck one-sided outlier test's K for a sample of n at the 10%
+// level, by the approximation to Table 4 of Bulletin 17B,
+// K = -0.9043 + 3.345 √(log10 n) - 0.4046 log10 n (for n from 10 to 149,
+// within 0.001 of the table).
+public fn outlierK(_ n: Int) -> Float {
+    let l = log10(Float(n))
+    -0.9043 + 3.345 * sqrt(l) - 0.4046 * l
+}
+
+// The mean square error of a station skew `g` from `n` years of record,
+// by Bulletin 17B's equation 6.
+public fn skewMSE(_ g: Float, _ n: Int) -> Float {
+    let size = abs(g)
+    let a = if size <= 0.9 { -0.33 + 0.08 * size } else { -0.52 + 0.30 * size }
+    let b = if size <= 1.5 { 0.94 - 0.26 * size } else { 0.55 }
+    pow(10.0, a - b * log10(Float(n) / 10.0))
+}
+
+// The statistics of log10 peaks: systematic `logs` (each weighted `w`)
+// and historic `historic`.
+struct LogStatistics {
+    mean: Float
+    sd: Float
+    skew: Float
+}
+
+// Bulletin 17B's Appendix 6 statistics: with historic peaks, each
+// systematic peak stands for W = (H - Z) / (N + L) years, where H is the
+// historic period, Z the number of historic peaks, N the systematic peaks
+// kept and L those removed (zeros and low outliers).
+fn weightedStatistics(_ logs: [Float], _ historic: [Float], weight: Float) -> LogStatistics {
+    let years = weight * Float(logs.count) + Float(historic.count)
+    var total = 0.0
+    for x in logs {
+        total += weight * x
+    }
+    for x in historic {
+        total += x
+    }
+    let m = total / years
+    var s2 = 0.0
+    var s3 = 0.0
+    for x in logs {
+        s2 += weight * (x - m) * (x - m)
+        s3 += weight * (x - m) * (x - m) * (x - m)
+    }
+    for x in historic {
+        s2 += (x - m) * (x - m)
+        s3 += (x - m) * (x - m) * (x - m)
+    }
+    let sd = sqrt(s2 / (years - 1.0))
+    let skew = years / ((years - 1.0) * (years - 2.0)) * s3 / (sd * sd * sd)
+    LogStatistics(mean: m, sd: sd, skew: skew)
+}
+
+// A flood frequency analysis by Bulletin 17B.
+//
+// Parameters:
+//   peaks: The yearly peak flows of the systematic record, one per year
+//          (zeros allowed).
+//   generalizedSkew: The generalized (regional) skew of log10 peaks, from
+//                    the bulletin's map or a regional study. Left out,
+//                    the station skew is used alone.
+//   generalizedSkewMSE: Its mean square error: 0.302 for the bulletin's
+//                       map.
+//   historicPeaks: Peaks known from outside the systematic record (from
+//                  flood marks or accounts), all larger than the
+//                  systematic peaks they stand above.
+//   historicPeriod: The years the historic information covers, systematic
+//                   record included. Needed with `historicPeaks`; with it,
+//                   high outliers of the systematic record are treated
+//                   as historic peaks too.
+//
+// Returns:
+//   A `FloodFrequency`, with the frequency curve and every intermediate
+//   number, so it can be checked against a hand calculation.
+//
+// Example:
+//   let peaks = [12400.0, 8600.0, 15300.0, 9900.0, 21000.0, 11200.0, 7300.0, 13800.0, 10100.0, 18200.0, 9400.0, 14100.0]
+//   let f = stats.bulletin17B(peaks, generalizedSkew: -0.1)
+//   print(f.flow(period: 100.0))   // 25242.553244889383
+//   let ci = f.confidenceLimits(period: 100.0)
+//   print("{ci.low} to {ci.high}")   // 20013.904421449955 to 39178.81841381302
+public fn bulletin17B(_ peaks: [Float], generalizedSkew: Float? = nil, generalizedSkewMSE: Float = 0.302, historicPeaks: [Float] = [], historicPeriod: Int = 0) -> FloodFrequency {
+    let systematic = peaks.count
+    // The log10 of each positive peak, and the peak itself.
+    var logs: [Float] = []
+    var flows: [Float] = []
+    var zeros = 0
+    for q in peaks {
+        if q > 0.0 {
+            logs.append(log10(q))
+            flows.append(q)
+        } else {
+            zeros += 1
+        }
+    }
+    var historic = historicPeaks.map { q in log10(q) }
+    let hasHistory = historicPeriod > 0
+    let years = if hasHistory { historicPeriod } else { systematic }
+    var removed = zeros
+    var lows: [Float] = []
+    var highs: [Float] = []
+    // The weight of each systematic peak, and the statistics.
+    let weightOf: fn(Int) -> Float = { kept in
+        if hasHistory { (Float(historicPeriod) - Float(historic.count)) / Float(kept + removed) } else { 1.0 }
+    }
+    var stats0 = weightedStatistics(logs, historic, weight: weightOf(logs.count))
+    let k = outlierK(logs.count)
+    var lowLine = stats0.mean - k * stats0.sd
+    var highLine = stats0.mean + k * stats0.sd
+
+    // The high outlier test: above the line, a peak becomes historic when
+    // there is historic information, and is only reported otherwise.
+    let testHigh: fn() = {
+        highLine = stats0.mean + k * stats0.sd
+        var kept: [Float] = []
+        var keptFlows: [Float] = []
+        for i in 0..logs.count {
+            let x = logs[i]
+            if x > highLine {
+                highs.append(flows[i])
+            }
+            if x > highLine && hasHistory {
+                historic.append(x)
+            } else {
+                kept.append(x)
+                keptFlows.append(flows[i])
+            }
+        }
+        logs = kept
+        flows = keptFlows
+    }
+    // The low outlier test: below the line, a peak is removed and the
+    // curve adjusted for it by conditional probability.
+    let testLow: fn() = {
+        lowLine = stats0.mean - k * stats0.sd
+        var kept: [Float] = []
+        var keptFlows: [Float] = []
+        for i in 0..logs.count {
+            if logs[i] < lowLine {
+                lows.append(flows[i])
+                removed += 1
+            } else {
+                kept.append(logs[i])
+                keptFlows.append(flows[i])
+            }
+        }
+        logs = kept
+        flows = keptFlows
+    }
+    let recompute: fn() = {
+        stats0 = weightedStatistics(logs, historic, weight: weightOf(logs.count))
+    }
+    if stats0.skew > 0.4 {
+        testHigh()
+        recompute()
+        testLow()
+    } else if stats0.skew < -0.4 {
+        testLow()
+        recompute()
+        testHigh()
+    } else {
+        testHigh()
+        testLow()
+    }
+    recompute()
+    let weight = weightOf(logs.count)
+
+    var curveMean = stats0.mean
+    var curveSd = stats0.sd
+    var curveSkew = stats0.skew
+    var share = 1.0
+    if removed > 0 {
+        // Appendix 5: the fitted curve describes only the years with a
+        // peak in the sample, P̄ of them. Read the adjusted curve at
+        // exceedances 0.01, 0.1 and 0.5 and fit synthetic statistics.
+        share = (Float(years) - weight * Float(removed)) / Float(years)
+        let fitted = PearsonIII(mean: stats0.mean, sd: stats0.sd, skew: stats0.skew)
+        let at: fn(Float) -> Float = { exceedance in fitted.quantile(1.0 - exceedance / share) }
+        if 0.5 / share < 1.0 {
+            let q01 = at(0.01)
+            let q10 = at(0.10)
+            let q50 = at(0.50)
+            curveSkew = -2.50 + 3.12 * (q01 - q10) / (q10 - q50)
+            let factor = PearsonIII(mean: 0.0, sd: 1.0, skew: curveSkew)
+            let k01 = factor.quantile(0.99)
+            let k50 = factor.quantile(0.50)
+            curveSd = (q01 - q50) / (k01 - k50)
+            curveMean = q50 - k50 * curveSd
+        }
+    }
+    let mse = skewMSE(curveSkew, years)
+    var weighted = curveSkew
+    if let g = generalizedSkew {
+        weighted = (generalizedSkewMSE * curveSkew + mse * g) / (generalizedSkewMSE + mse)
+    }
+    FloodFrequency(distribution: LogPearsonIII(mu: curveMean, sigma: curveSd, skew: weighted), mean: curveMean, sd: curveSd, skew: curveSkew, stationSkew: stats0.skew, weightedSkew: weighted, stationSkewMSE: mse, recordLength: years, systematicCount: systematic, zeroCount: zeros, lowOutliers: lows, highOutliers: highs, lowThreshold: pow(10.0, lowLine), highThreshold: pow(10.0, highLine), historicWeight: weight, adjustment: share)
+}

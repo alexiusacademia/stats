@@ -8,5 +8,5 @@ tessel = "0.25.0"
 [library]
 name = "stats"
 version = "0.1.0"
-description = "Descriptive statistics, probability distributions, regression, hypothesis tests and flood frequency analysis"
+description = "Descriptive statistics, probability distributions, regression, hypothesis tests and flood frequency analysis, including Bulletin 17B"
 license = "MIT"

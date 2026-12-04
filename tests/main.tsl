@@ -220,7 +220,7 @@ fn tests() -> Int {
     failed += near("correlation test is the slope's test", r.pValue, 0.12402706265755442)
     let ks = stats.ksTest([0.1, -0.5, 1.2, 0.3, -1.1, 0.8, -0.2, 2.1, -0.7, 0.4], stats.Normal())
     failed += near("KS D", ks.statistic, 0.14196365222307303)
-    failed += near("KS p, roughly", ks.pValue, 0.9709526215306857, within: 0.03)
+    failed += near("KS p", ks.pValue, 0.9709526215306857, within: 1e-12)
     failed
 }
 
@@ -253,8 +253,123 @@ fn frequency() -> Int {
     failed
 }
 
+fn likelihoodFits() -> Int {
+    var failed = 0
+    failed += near("digamma(1) is -γ", stats.digamma(1.0), -0.5772156649015329, within: 1e-14)
+    failed += near("digamma(0.3)", stats.digamma(0.3), -3.502524222200133, within: 1e-14)
+    failed += near("digamma(25.5)", stats.digamma(25.5), 3.2189424728839198, within: 1e-15)
+    failed += near("digamma(-1.5)", stats.digamma(-1.5), 0.7031566406452432, within: 1e-14)
+    failed += near("trigamma(2.5)", stats.trigamma(2.5), 0.49035775610023485, within: 1e-14)
+    failed += near("trigamma(0.1)", stats.trigamma(0.1), 101.43329915079275, within: 1e-14)
+
+    let peaks = [320.0, 410.0, 280.0, 515.0, 390.0, 610.0, 350.0, 450.0, 295.0, 480.0, 365.0, 540.0, 720.0, 305.0, 430.0, 385.0, 470.0, 260.0, 590.0, 415.0]
+    let g = stats.fitGumbel(peaks, method: .maximumLikelihood)
+    failed += near("Gumbel by likelihood: location", g.location, 374.107020046760475)
+    failed += near("Gumbel by likelihood: scale", g.scale, 94.1713809679782231)
+    let lg = stats.fitGumbel(peaks, method: .lMoments)
+    failed += near("Gumbel by L-moments has the sample's l2", lg.scale * log(2.0), stats.lMoments(peaks).l2)
+    let ga = stats.fitGamma(peaks, method: .maximumLikelihood)
+    failed += near("gamma by likelihood: shape", ga.shape, 13.8955442430991038)
+    failed += near("gamma by likelihood: scale", ga.scale, 30.8732060072460128)
+    let gl = stats.fitGamma(peaks, method: .lMoments)
+    let lcv = exp(stats.logGamma(gl.shape + 0.5) - stats.logGamma(gl.shape + 1.0)) / sqrt(pi)
+    let sample = stats.lMoments(peaks)
+    failed += near("gamma by L-moments has the sample's L-CV", lcv, sample.l2 / sample.l1, within: 5e-5)
+    failed += near("gamma by L-moments has the sample's mean", gl.mean, sample.l1)
+    let w = stats.fitWeibull(peaks)
+    failed += near("Weibull by likelihood: shape", w.shape, 3.8112803458509858, within: 1e-13)
+    failed += near("Weibull by likelihood: scale", w.scale, 473.88535962280495, within: 1e-13)
+    let wm = stats.fitWeibull(peaks, method: .moments)
+    failed += near("Weibull by moments has the sample's mean", wm.mean, stats.mean(peaks))
+    failed += near("Weibull by moments has the sample's sd", wm.sd, stats.sd(peaks), within: 1e-11)
+    let wl = stats.fitWeibull(peaks, method: .lMoments)
+    failed += near("Weibull by L-moments has the sample's mean", wl.mean, sample.l1)
+    let e = stats.fitGEV(peaks, method: .maximumLikelihood)
+    failed += near("GEV by likelihood: location", e.location, 374.33558108130995, within: 1e-8)
+    failed += near("GEV by likelihood: scale", e.scale, 94.33924392806063, within: 1e-7)
+    failed += near("GEV by likelihood: shape", e.shape, 0.004487090734537521, within: 1e-6)
+    let em = stats.fitGEV(peaks, method: .moments)
+    failed += near("GEV by moments has the sample's mean", em.mean, stats.mean(peaks))
+    failed += near("GEV by moments has the sample's sd", em.sd, stats.sd(peaks), within: 1e-11)
+    failed += near("GEV by moments: shape", em.shape, 0.07762187965891991, within: 1e-10)
+    failed
+}
+
+fn exactKS() -> Int {
+    var failed = 0
+    var xs: [Float] = []
+    for i in 0..60 {
+        xs.append(pow(Float(i) / 60.0, 1.3))
+    }
+    failed += near("KS exact p, 60 values", stats.ksTest(xs, stats.Uniform()).pValue, 0.3991064219090227, within: 1e-12)
+    failed += near("KS exact p, 3 values", stats.ksTest([0.9, 0.95, 0.99], stats.Uniform()).pValue, 0.0019999999999999987, within: 1e-12)
+    var many: [Float] = []
+    for i in 0..2000 {
+        many.append(Float(i) / 2000.0 + 0.0001)
+    }
+    failed += holds("KS on 2000 evenly spread values fits", stats.ksTest(many, stats.Uniform()).pValue > 0.99)
+    failed
+}
+
+fn bulletin() -> Int {
+    var failed = 0
+    failed += near("Grubbs–Beck K for 10 (Table 4: 2.036)", stats.outlierK(10), 2.036, within: 0.001)
+    failed += near("K for 20 (2.385)", stats.outlierK(20), 2.385, within: 0.001)
+    failed += near("K for 50 (2.768)", stats.outlierK(50), 2.768, within: 0.001)
+    failed += near("K for 100 (3.017)", stats.outlierK(100), 3.017, within: 0.001)
+
+    // Against an independent Python version of the same procedure, built on
+    // SciPy's Pearson III.
+    let base = [12400.0, 8600.0, 15300.0, 9900.0, 21000.0, 11200.0, 7300.0, 13800.0, 10100.0, 18200.0, 9400.0, 14100.0, 16800.0, 8800.0, 11900.0, 25400.0, 10600.0, 12900.0, 9100.0, 13300.0]
+    let plain = stats.bulletin17B(base)
+    failed += near("17B: plain 100-year", plain.flow(period: 100.0), 29626.74108424302)
+    failed += near("17B: equals the log-Pearson III fit", plain.flow(period: 100.0), stats.returnLevel(stats.fitLogPearsonIII(base), period: 100.0))
+    let ci = plain.confidenceLimits(period: 100.0)
+    failed += near("17B: lower 5% limit", ci.low, 23960.69061844231)
+    failed += near("17B: upper 95% limit", ci.high, 41887.99846608647)
+    failed += near("17B: flowExceeded(0.01) is the 100-year flow", plain.flowExceeded(0.01), plain.flow(period: 100.0))
+    failed += near("17B: period undoes flow", plain.period(plain.flow(period: 50.0)), 50.0, within: 1e-10)
+
+    let regional = stats.bulletin17B(base, generalizedSkew: -0.1)
+    failed += near("17B: weighted skew", regional.weightedSkew, 0.23574590190941083)
+    failed += near("17B: 100-year with it", regional.flow(period: 100.0), 27474.060133752497)
+
+    var low = base
+    low.append(900.0)
+    let lowOut = stats.bulletin17B(low, generalizedSkew: 0.2)
+    failed += holds("17B: finds the low outlier", lowOut.lowOutliers == [900.0] && lowOut.highOutliers.isEmpty)
+    failed += near("17B: P̄ is 20/21", lowOut.adjustment, 20.0 / 21.0)
+    failed += near("17B: synthetic mean", lowOut.mean, 4.08316305488454)
+    failed += near("17B: synthetic sd", lowOut.sd, 0.14151261062892947)
+    failed += near("17B: synthetic skew", lowOut.skew, 0.5481218273663031)
+    failed += near("17B: weighted skew after it", lowOut.weightedSkew, 0.37869361825125236)
+    failed += near("17B: 100-year after it", lowOut.flow(period: 100.0), 28257.72380934209)
+
+    var zeros = base
+    zeros.appendAll([0.0, 0.0, 1500.0])
+    let dry = stats.bulletin17B(zeros)
+    failed += holds("17B: zeros counted, 1500 a low outlier", dry.zeroCount == 2 && dry.lowOutliers == [1500.0] && dry.systematicCount == 23)
+    failed += near("17B: P̄ is 20/23", dry.adjustment, 20.0 / 23.0)
+    failed += near("17B: 100-year with zeros", dry.flow(period: 100.0), 28907.567021563736)
+
+    var big = base
+    big.append(61000.0)
+    let history = stats.bulletin17B(big, historicPeaks: [48000.0, 39000.0], historicPeriod: 80)
+    failed += holds("17B: the high outlier becomes historic", history.highOutliers == [61000.0])
+    failed += near("17B: historic weight (80 - 3) / 20", history.historicWeight, 3.85)
+    failed += near("17B: historic mean", history.mean, 4.114202445103467)
+    failed += near("17B: historic sd", history.sd, 0.17606616311095402)
+    failed += near("17B: historic skew", history.skew, 1.4232488774622203, within: 1e-13)
+    failed += near("17B: historic 100-year", history.flow(period: 100.0), 49273.26695785534)
+
+    let negative = stats.bulletin17B([30000.0, 28000.0, 29500.0, 31000.0, 27500.0, 26000.0, 30500.0, 29000.0, 9000.0, 28500.0, 27000.0, 31500.0, 25500.0, 30200.0, 29800.0, 15000.0])
+    failed += holds("17B: negative skew tests low first", negative.lowOutliers == [9000.0])
+    failed += near("17B: its 100-year", negative.flow(period: 100.0), 30951.278154316056)
+    failed
+}
+
 fn main() {
-    let failures = special() + distributions() + describing() + regressions() + tests() + frequency()
+    let failures = special() + distributions() + describing() + regressions() + tests() + frequency() + likelihoodFits() + exactKS() + bulletin()
     if failures > 0 {
         print("{failures} failed")
         exit(1)
